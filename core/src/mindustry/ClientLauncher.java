@@ -8,7 +8,9 @@ import arc.files.*;
 import arc.graphics.*;
 import arc.graphics.Texture.*;
 import arc.graphics.g2d.*;
+import arc.input.InputProcessor;
 import arc.math.*;
+import arc.struct.Seq;
 import arc.util.*;
 import mindustry.ai.*;
 import mindustry.audio.*;
@@ -291,8 +293,17 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         //remove all event listeners; everything that matters is re-registered during the second boot
         Events.clear();
 
-        //drop old input processors (the old scene); a new one is added when the UI loads
-        Core.input.getInputProcessors().clear();
+        //drop old input processors (the old scene, gesture detectors, input handlers); a new
+        //scene is added when the UI loads. Keep the keyboard device: it is seeded into the
+        //multiplexer by Arc's Input constructor and is the only source of polled keyboard
+        //state (keyDown/keyTap/axis) - clearing it entirely leaves the game unable to see
+        //any key presses after a reload (mouse still works, keyboard appears completely dead)
+        Seq<InputProcessor> processors = Core.input.getInputProcessors();
+        processors.remove(p -> p != Core.input.getKeyboard());
+        if(processors.size == 0){
+            //defensive: restore the keyboard device at index 0 if it was somehow lost
+            processors.insert(0, Core.input.getKeyboard());
+        }
 
         //remove old modules, they get recreated by the pipeline below
         modules = new ApplicationListener[0];
