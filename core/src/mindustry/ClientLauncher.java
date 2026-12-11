@@ -35,6 +35,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
     private long beginTime;
     private long lastTargetFps = -1;
     private boolean finished = false;
+    private boolean warnedUncapped = false;
     private LoadRenderer loader;
 
     @Override
@@ -218,6 +219,19 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         PerfCounter.update.begin();
 
         int targetfps = ios ? 0 : Core.settings.getInt("fpscap", 120);
+
+        //uncapped rendering with vsync off saturates the GPU, leaving no GPU time for the
+        //desktop compositor - the whole desktop (cursor included) starts stuttering while
+        //the FPS counter still shows high values. Clamp "unlimited" to a sane rate when
+        //vsync is disabled; enable vsync to get refresh-rate pacing instead.
+        if(!ios && targetfps > 240 && !Core.settings.getBool("vsync", true)){
+            targetfps = 240;
+            if(!warnedUncapped){
+                warnedUncapped = true;
+                Log.info("[perf] FPS limit 'none' with vsync off: clamping to 240 fps (unlimited rendering starves the desktop compositor on weak GPUs).");
+            }
+        }
+
         boolean changed = lastTargetFps != targetfps && lastTargetFps != -1;
         boolean limitFps = targetfps > 0 && targetfps <= 240;
 
