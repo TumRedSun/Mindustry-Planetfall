@@ -54,6 +54,10 @@ public class FloorRenderer{
 
     private ChunkMesh[][][] cache;
     private boolean[][] dirty;
+    //world object the floor cache was built for (multiworld context tracking)
+    private mindustry.core.World cachedWorld;
+    //frame id of the last full cache rebuild, used to throttle rebuild churn
+    private long lastReloadFrame = -1000;
     private IntSet drawnLayerSet = new IntSet();
     private IntSeq drawnLayers = new IntSeq();
     private ObjectSet<CacheLayer> used = new ObjectSet<>();
@@ -120,20 +124,28 @@ public class FloorRenderer{
     }
 
     public void drawFloor(boolean processChanges, boolean cacheIgnoreWalls){
-        if(cache == null || cache.length == 0 || cache[0].length == 0){
-            return;
-        }
-
         //multiworld: the visible world can be swapped without a WorldLoadEvent (context
-        //switching) or be a transient empty one (logic.reset zeroes tiles). If the cache
-        //dimensions no longer match the current world, rebuild it - drawing with a stale
-        //cache crashes with ArrayIndexOutOfBoundsException.
+        //switching) or be a transient empty one (logic.reset zeroes tiles). Track the
+        //world object the cache was built for, not just dimensions - two worlds can have
+        //identical sizes but different tiles, and drawing with a stale cache crashes with
+        //ArrayIndexOutOfBoundsException.
         int chunksx = Mathf.ceil((float)(world.width()) / chunksize), chunksy = Mathf.ceil((float)(world.height()) / chunksize);
         if(chunksx == 0 || chunksy == 0){
             return;
         }
-        if(cache.length != chunksx || cache[0].length != chunksy){
+        if(cache == null || cache.length == 0 || cache[0].length == 0
+            || cache.length != chunksx || cache[0].length != chunksy || cachedWorld != world){
+            //if the active world flip-flops every frame (e.g. packets from other clients
+            //switching world context mid-frame), rebuilding the whole cache per frame
+            //saturates the GPU and lags the entire desktop. Throttle rebuilds to once
+            //per 10 frames and skip drawing while the cache is stale.
+            if(cache != null && Core.graphics.getFrameId() - lastReloadFrame < 10){
+                return;
+            }
+            lastReloadFrame = Core.graphics.getFrameId();
+            Log.warn("Floor cache rebuilt: world context changed (frame @, dims @x@)", Core.graphics.getFrameId(), chunksx, chunksy);
             reload();
+            cachedWorld = world;
             if(cache == null) return;
         }
 
@@ -380,6 +392,7 @@ public class FloorRenderer{
             //a zero-length cache would crash the next draw frame - keep it null instead
             cache = null;
             dirty = null;
+            cachedWorld = world;
             return;
         }
         cache = new ChunkMesh[chunksx][chunksy][dynamic ? 0 : CacheLayer.all.length];
@@ -403,6 +416,8 @@ public class FloorRenderer{
 
             Log.debug("Generated world mesh: @ms", Time.elapsed());
         }
+
+        cachedWorld = world;
     }
 
     static class ChunkMesh extends Mesh{

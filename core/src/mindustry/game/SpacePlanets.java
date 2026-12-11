@@ -267,6 +267,7 @@ public class SpacePlanets{
                     if(planet.parent != null){
                         planet.parent.children.remove(planet);
                     }
+                    disposeMeshes(planet);
                     changed = true;
                     Log.info("[space] removed stale server planet @", e.key);
                 }
@@ -333,6 +334,7 @@ public class SpacePlanets{
                 if(planet.parent != null){
                     planet.parent.children.remove(planet);
                 }
+                disposeMeshes(planet);
             }
         }
 
@@ -340,6 +342,20 @@ public class SpacePlanets{
         Log.info("[space] removed own-server planets @", key);
         if(Vars.ui.planet != null && Vars.ui.planet.isShown()){
             Vars.ui.planet.rebuildPlanetList();
+        }
+    }
+
+    /** Frees GPU meshes of a removed server planet; must run on the GL thread. */
+    static void disposeMeshes(Planet planet){
+        try{
+            if(planet.mesh != null){
+                planet.mesh.dispose();
+            }
+            if(planet.cloudMesh != null){
+                planet.cloudMesh.dispose();
+            }
+        }catch(Throwable t){
+            Log.err("[space] failed to dispose planet meshes for @", t, planet.name);
         }
     }
 

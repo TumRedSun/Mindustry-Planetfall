@@ -360,9 +360,17 @@ public class Net{
             return;
         }
 
+        //remember which world was active before this packet. Packet handling must not
+        //leave the renderer/logic pointing at another client's world: otherwise the next
+        //draw frame sees mismatched world dimensions and rebuilds the entire floor mesh
+        //cache, which saturates the GPU and lags the whole desktop in fullscreen.
+        mindustry.game.MultiWorld.Instance prevActive = MultiWorld.activeInstance();
+        boolean worldSwitched = false;
+
         //process every client packet under the sender's own sector world context
         if(MultiWorld.instanceOf(connection) != null){
             MultiWorld.activateForConnection(connection);
+            worldSwitched = MultiWorld.activeInstance() != prevActive;
         }
 
         try{
@@ -386,6 +394,11 @@ public class Net{
             }else{
                 //rethrow if not ValidateException
                 throw e;
+            }
+        }finally{
+            //restore the previously active world context right after the packet is handled
+            if(worldSwitched && prevActive != null){
+                MultiWorld.activate(prevActive);
             }
         }
     }
