@@ -12,6 +12,7 @@ import arc.math.*;
 import arc.util.*;
 import mindustry.ai.*;
 import mindustry.audio.*;
+import mindustry.content.TechTree;
 import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.game.EventType.*;
@@ -23,6 +24,7 @@ import mindustry.io.*;
 import mindustry.maps.*;
 import mindustry.mod.*;
 import mindustry.net.*;
+import mindustry.type.Planet;
 import mindustry.ui.*;
 
 import static arc.Core.*;
@@ -36,6 +38,8 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
     private long lastTargetFps = -1;
     private boolean finished = false;
     private boolean warnedUncapped = false;
+    /** True while a mod hot-reload boot is in progress; guards against re-entry. */
+    private boolean reloading = false;
     private LoadRenderer loader;
 
     @Override
@@ -89,6 +93,13 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
 
         UI.loadColors();
         batch = new SpriteBatch();
+
+        loadPipeline();
+    }
+
+    /** Queues the standard asset & module boot pipeline.
+     * This is called once on startup, and can be re-run after hotReloadMods() to rebuild all mods in-process. */
+    private void loadPipeline(){
         assets = new AssetManager();
         assets.setLoader(Texture.class, "." + mapExtension, new MapPreviewLoader());
 
@@ -193,6 +204,121 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         Core.assets.load("sprites/schematic-background.png", Texture.class).loaded = t -> t.setWrap(TextureWrap.repeat);
     }
 
+    /** Platform-specific event listeners registered before the first boot.
+     * They get wiped by Events.clear() during a mod hot-reload, so launchers must re-register them here. */
+    protected void registerPlatformEvents(){}
+
+    /** Hot-reloads all mods in-process without restarting the application.
+     * Unloads old mods, then re-queues the standard boot pipeline (content, scripts, sprites, UI, modules).
+     * The loading screen is shown while the reload happens.
+     * Must be called on the graphics thread while the game is in the menu. */
+    public void hotReloadMods(){
+        if(!clientLoaded || !finished){
+            throw new IllegalStateException("Cannot hot-reload mods before the client is fully loaded.");
+        }
+
+        //guard against double triggers (multiple dialogs can queue a reload in the same frame)
+        if(reloading){
+            return;
+        }
+        reloading = true;
+
+        Log.info("[mods] Hot-reloading mods in-process (@ loaded)...", mods.list().size);
+        long start = Time.millis();
+
+        //leave any active multiplayer session first
+        if(net.active()){
+            try{
+                net.disconnect();
+            }catch(Throwable t){
+                Log.err(t);
+            }
+        }
+
+        //mark launch as in-progress again, so a hard crash mid-reload disables mods on next launch
+        try{
+            if(launchIDFile != null) launchIDFile.writeString("go away");
+        }catch(Throwable ignored){}
+
+        //stop menu music so nothing from the old asset manager keeps playing during the reload
+        if(!headless && Musics.menu != null){
+            try{
+                Musics.menu.stop();
+            }catch(Throwable ignored){}
+        }
+
+        //dispose Planetfall space planets (they reference old content objects)
+        try{
+            SpacePlanets.resetForReload();
+        }catch(Throwable t){
+            Log.err(t);
+        }
+
+        //dispose planet meshes of the old content, they would otherwise leak VRAM
+        if(content != null){
+            for(Planet planet : content.planets()){
+                try{
+                    SpacePlanets.disposeMeshes(planet);
+                }catch(Throwable ignored){}
+            }
+        }
+
+        //release the old scripting engine
+        if(mods.hasScripts()){
+            try{
+                mods.getScripts().dispose();
+            }catch(Throwable t){
+                Log.err(t);
+            }
+        }
+
+        //dispose mod icons and close mod class loaders (allows jar files to be replaced or deleted)
+        for(Mods.LoadedMod mod : mods.list()){
+            mod.dispose();
+            if(mod.loader != null && !android){
+                try{
+                    ClassLoaderCloser.close(mod.loader);
+                }catch(Throwable t){
+                    Log.err(t);
+                }
+            }
+        }
+
+        //clear static caches that would otherwise keep old content objects alive
+        TechTree.roots.clear();
+        TechTree.all.clear();
+
+        //remove all event listeners; everything that matters is re-registered during the second boot
+        Events.clear();
+
+        //drop old input processors (the old scene); a new one is added when the UI loads
+        Core.input.getInputProcessors().clear();
+
+        //remove old modules, they get recreated by the pipeline below
+        modules = new ApplicationListener[0];
+
+        //unload everything from the first boot (old atlas textures, fonts, previews, sounds)
+        try{
+            assets.dispose();
+        }catch(Throwable t){
+            Log.err(t);
+        }
+
+        //re-queue the standard boot pipeline; it recreates tree/mods/schematics and all modules
+        loadPipeline();
+
+        //show the loading screen and let the normal update loop finish the boot
+        loader = new LoadRenderer();
+        finished = false;
+        warnedUncapped = false;
+        beginTime = Time.millis();
+
+        //re-register platform-level listeners wiped by Events.clear()
+        registerPlatformEvents();
+
+        Log.info("[mods] Hot-reload queued, loading... (@)", Time.timeSinceMillis(start));
+    }
+
     @Override
     public void add(ApplicationListener module){
         super.add(module);
@@ -251,6 +377,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                 loader.dispose();
                 loader = null;
                 SoundPriority.init();
+                reloading = false;
                 for(ApplicationListener listener : modules){
                     listener.init();
                 }

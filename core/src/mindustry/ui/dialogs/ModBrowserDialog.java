@@ -190,12 +190,12 @@ public class ModBrowserDialog extends BaseDialog{
             if(success.any()){
                 cont.image().width(300f).pad(2).height(4f).color(Pal.accent);
                 cont.row();
-                cont.add("@mods.reloadexit").center();
+                cont.add("@mod.reloadrequired").center();
                 cont.row();
 
                 hidden(() -> {
-                    Log.info("Exiting to reload mods after dependency auto-import.");
-                    Core.app.exit();
+                    //hot-reload all mods in-process (or defer to menu exit on old builds)
+                    mods.reload();
                 });
             }
 

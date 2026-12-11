@@ -164,6 +164,11 @@ public class Fonts{
     }
 
     public static void loadContentIcons(){
+        //clear caches from a previous load (mod hot-reload); they are re-populated below
+        unicodeIcons.clear();
+        unicodeToName.clear();
+        stringIcons.clear();
+
         Texture uitex = Core.atlas.find("logo").texture;
 
         try(var reader = Core.files.internal("icons/icons.properties").reader(Vars.bufferSize)){
@@ -212,6 +217,10 @@ public class Fonts{
     }
 
     public static void loadContentIconsHeadless(){
+        unicodeIcons.clear();
+        unicodeToName.clear();
+        stringIcons.clear();
+
         try(var reader = Core.files.internal("icons/icons.properties").reader(Vars.bufferSize)){
             String line;
             while((line = reader.readLine()) != null){

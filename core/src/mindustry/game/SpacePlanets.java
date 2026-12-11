@@ -346,7 +346,7 @@ public class SpacePlanets{
     }
 
     /** Frees GPU meshes of a removed server planet; must run on the GL thread. */
-    static void disposeMeshes(Planet planet){
+    public static void disposeMeshes(Planet planet){
         try{
             if(planet.mesh != null){
                 planet.mesh.dispose();
@@ -357,6 +357,24 @@ public class SpacePlanets{
         }catch(Throwable t){
             Log.err("[space] failed to dispose planet meshes for @", t, planet.name);
         }
+    }
+
+    /** Clears all Planetfall space state before a mod hot-reload.
+     * All tracked Planet objects reference old content and are replaced by the content reload. */
+    public static void resetForReload(){
+        for(Planet planet : planets.values()){
+            disposeMeshes(planet);
+        }
+        planets.clear();
+        hosts.clear();
+        hostsByKey.clear();
+        hostInfos.clear();
+        states.clear();
+        lastSeen.clear();
+        nextColor = 0;
+        planetAfterJoin = false;
+        pendingSector = "";
+        lastConnected = "";
     }
 
     static void buildHostPlanets(String key, Host host){

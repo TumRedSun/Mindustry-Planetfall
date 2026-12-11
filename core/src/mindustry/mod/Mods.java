@@ -14,6 +14,7 @@ import arc.util.*;
 import arc.util.io.*;
 import arc.util.serialization.*;
 import arc.util.serialization.Jval.*;
+import mindustry.ClientLauncher;
 import mindustry.ai.*;
 import mindustry.core.*;
 import mindustry.ctype.*;
@@ -56,6 +57,8 @@ public class Mods implements Loadable{
     private Seq<LoadedMod> newImports = new Seq<>();
     private ObjectMap<Class<?>, ModMeta> metas = new ObjectMap<>();
     private boolean requiresReload;
+    /** Set when mods were changed in-game; the changes are applied by a hot-reload once the player returns to the menu. */
+    public volatile boolean pendingReload;
 
     public Mods(){
         Events.on(ClientLoadEvent.class, e -> Core.app.post(this::checkWarnings));
@@ -787,6 +790,16 @@ public class Mods implements Loadable{
 
         if(newImports.any()){
             checkDependencies(newImports, newImports.contains(m -> m.softDependencies.any()));
+        }else if(!headless && clientLoaded && platform instanceof ClientLauncher launcher){
+            //hot reload: rebuild all mods, content, sprites and UI in-process, no restart needed
+            if(state.isMenu()){
+                //defer to the end of the frame so old modules can finish updating with valid assets
+                Core.app.post(launcher::hotReloadMods);
+            }else{
+                //the player is in a game; apply changes automatically once they return to the menu
+                pendingReload = true;
+                ui.showInfo("@mods.reloaddeferred");
+            }
         }else{
             ui.showInfoOnHidden("@mods.reloadexit", () -> {
                 Log.info("Exiting to reload mods.");

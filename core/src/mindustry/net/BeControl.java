@@ -23,6 +23,7 @@ import static mindustry.Vars.*;
 /** Handles control of bleeding edge builds. */
 public class BeControl{
     private static final int updateInterval = 60;
+    private static boolean inited;
 
     private boolean checkUpdates = true;
     private boolean updateAvailable;
@@ -39,6 +40,10 @@ public class BeControl{
     }
 
     public void init(){
+        //guard against repeated scheduling after a mod hot-reload recreates this class
+        if(inited) return;
+        inited = true;
+
         if(active()){
             Timer.schedule(() -> {
                 if((Vars.clientLoaded || headless) && checkUpdates && !mobile){

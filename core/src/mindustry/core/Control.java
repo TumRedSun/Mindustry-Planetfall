@@ -675,6 +675,15 @@ public class Control implements ApplicationListener, Loadable{
         //this happens on Android and nobody knows why
         if(assets == null) return;
 
+        //apply queued mod changes with an in-process hot-reload once the player is back in the menu
+        if(mods.pendingReload && state.isMenu() && !net.active()){
+            mods.pendingReload = false;
+            if(platform instanceof ClientLauncher launcher){
+                //defer to the end of the frame so old modules can finish updating with valid assets
+                Core.app.post(launcher::hotReloadMods);
+            }
+        }
+
         saves.update();
 
         //update and load any requested assets

@@ -33,6 +33,8 @@ public class AndroidLauncher extends AndroidApplication{
     boolean doubleScaleTablets = true;
     FileChooserDialog chooser;
     Runnable permCallback;
+    /** Launch intent, kept around so the handler can be re-registered after a mod hot-reload. */
+    android.content.Intent launchIntent;
 
     @Override
     protected void onCreate(Bundle savedInstanceState){
@@ -56,6 +58,12 @@ public class AndroidLauncher extends AndroidApplication{
         }
 
         initialize(new ClientLauncher(){
+
+            @Override
+            protected void registerPlatformEvents(){
+                //re-register the launch intent handler; it gets wiped by Events.clear() during a mod hot-reload
+                Events.on(ClientLoadEvent.class, u -> handleIntent(launchIntent));
+            }
 
             @Override
             public void hide(){
@@ -222,8 +230,8 @@ public class AndroidLauncher extends AndroidApplication{
             useGL30 = true;
         }});
 
-        var intent = getIntent();
-        Events.on(ClientLoadEvent.class, u -> handleIntent(intent));
+        launchIntent = getIntent();
+        Events.on(ClientLoadEvent.class, u -> handleIntent(launchIntent));
 
         try{
             //new external folder
