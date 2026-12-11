@@ -380,7 +380,7 @@ public class MultiWorld {
                      restoredx = true;
                      Log.info("[multiworld] restored sector world @", new Object[]{inst.name()});
                   } catch (Throwable var13) {
-                     Log.err("[multiworld] failed to restore sector world @, regenerating", new Object[]{var13, inst.name()});
+                     Log.err("[multiworld] failed to restore sector world " + inst.name() + ", regenerating", var13);
                      file.delete();
                   }
                }
@@ -415,7 +415,7 @@ public class MultiWorld {
                inst.loaded = true;
                break label90;
             } catch (Throwable var15) {
-               Log.err("[multiworld] failed to load sector @", new Object[]{var15, inst.name()});
+               Log.err("[multiworld] failed to load sector " + inst.name(), var15);
                destroy(inst);
                restored = null;
             } finally {
@@ -491,7 +491,7 @@ public class MultiWorld {
                tmp.moveTo(file);
                Log.info("[multiworld] saved sector world @", new Object[]{inst.name()});
             } catch (Throwable var3) {
-               Log.err("[multiworld] failed to save sector world @", new Object[]{var3, inst.name()});
+               Log.err("[multiworld] failed to save sector world " + inst.name(), var3);
             }
          }
       }
@@ -502,7 +502,7 @@ public class MultiWorld {
          try {
             saveInstance(inst);
          } catch (Throwable var3) {
-            Log.err("[multiworld] saveAll failed for @", new Object[]{var3, inst.name()});
+            Log.err("[multiworld] saveAll failed for " + inst.name(), var3);
          }
       }
    }
