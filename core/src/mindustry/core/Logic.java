@@ -153,6 +153,11 @@ public class Logic implements ApplicationListener{
             if(checkCampaignStats()){
                 state.getPlanet().stats().sectorsCaptured ++;
             }
+
+            //refresh discovery ping cache so other players' space menus update
+            if(net.server()){
+                Core.app.post(SpaceInfo::sendToAll);
+            }
         });
 
         Events.on(SectorLoseEvent.class, e -> {
@@ -619,6 +624,7 @@ public class Logic implements ApplicationListener{
     /** Sends the research item totals of every campaign planet to all clients. */
     public static void syncResearchItemsToClients(){
         if(!net.server()) return;
+        Core.app.post(SpaceInfo::sendToAll);
         MultiWorld.withGlobalBroadcast(() -> {
             for(Planet p : content.planets()){
                 if(p.techTree == null) continue;

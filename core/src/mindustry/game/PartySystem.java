@@ -229,6 +229,7 @@ public class PartySystem {
       Events.fire(new PartyUpdateEvent());
       if (Vars.net.server()) {
          mindustry.game.MultiWorld.withGlobalBroadcast(() -> Call.syncParties(snapshot()));
+         SpaceInfo.buildPlanetData();
       }
    }
 
@@ -306,20 +307,30 @@ public class PartySystem {
    }
 
    @Remote(targets = Loc.client)
-      public static void requestSectorLaunch(Player player, String sectorNameStr) {
+   public static void requestSectorLaunch(Player player, String sectorNameStr) {
       requestSectorLaunchServer(player, sectorNameStr);
    }
 
    public static void requestSectorLaunchServer(Player player, String sectorNameStr) {
       if (Vars.net.server() && player != null && sectorNameStr != null) {
          Sector sector = sectorFromName(sectorNameStr);
-         if (sector != null) {
-            mindustry.game.MultiWorld.Instance cur = mindustry.game.MultiWorld.instanceOf(player);
-            if (cur != null && cur.sector == sector) {
-               player.sendMessage(Core.bundle.get("party.launch.here"));
-            } else {
-               Core.app.post(() -> mindustry.game.MultiWorld.movePlayerToSector(player, sector));
-            }
+         if (sector == null) {
+            Log.warn("ultiworld] @ requested unknown sector @", player.plainName(), sectorNameStr);
+            return;
+         }
+
+         Log.info("ultiworld] sector launch request from @ for @", player.plainName(), sector.name());
+         if (sector.preset != null && sector.preset.requireUnlock && sector.preset.locked() && !sector.hasBase() && sector.preset.techNode != null) {
+            Log.info("ultiworld] launch denied for @: sector is locked", player.plainName());
+            player.sendMessage(Core.bundle.get("party.launch.deny"));
+            return;
+         }
+
+         mindustry.game.MultiWorld.Instance cur = mindustry.game.MultiWorld.instanceOf(player);
+         if (cur != null && cur.sector == sector) {
+            player.sendMessage(Core.bundle.get("party.launch.here"));
+         } else {
+            Core.app.post(() -> mindustry.game.MultiWorld.movePlayerToSector(player, sector));
          }
       }
    }

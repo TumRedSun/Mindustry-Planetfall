@@ -1,5 +1,6 @@
 package mindustry.net;
 
+import arc.struct.Seq;
 import arc.util.*;
 import mindustry.*;
 import mindustry.game.*;
@@ -14,6 +15,8 @@ public class Host{
     public final String versionType;
     public final Gamemode mode;
     public final @Nullable String modeName;
+    /** Campaign planet info sent by the host with discovery pings (null for vanilla servers). */
+    public @Nullable Seq<SpaceInfo.PlanetInfo> planets;
     public int ping, port;
 
     public Host(int ping, String name, String address, int port, String mapname, int wave, int players, int version, String versionType, Gamemode mode, int playerLimit, String description, String modeName){

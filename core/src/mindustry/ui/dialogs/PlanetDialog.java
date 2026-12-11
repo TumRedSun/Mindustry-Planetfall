@@ -26,6 +26,7 @@ import mindustry.game.EventType.*;
 import mindustry.game.Objectives.*;
 import mindustry.game.SectorInfo.*;
 import mindustry.game.*;
+import mindustry.game.SpacePlanets.SecState;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.graphics.g3d.PlanetGrid.*;
@@ -563,7 +564,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     }
 
     boolean canSelect(Sector sector){
-        if(mode == select) return sector.hasBase() && launchSector != null && sector.planet == launchSector.planet;
+        //sectors on remote host planets are selectable only in look mode (to connect)
+        if(SpacePlanets.isServerPlanet(sector.planet)){
+            return mode == look;
+        }else if(mode == select) return sector.hasBase() && launchSector != null && sector.planet == launchSector.planet;
 
         //sectors with addStartingItems = true can't be landed on, as they override the core and items of the interplanetary accelerator
         //at the moment, this is only true of Ground Zero in vanilla
@@ -601,11 +605,26 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     @Override
     public void renderSectors(Planet planet){
 
+        if(OS.hasProp("space.test")){
+            Log.info("[pd] renderSectors planet=@ isStatePlanet=@ grid=@ uiAlpha=@ selected=@",
+                planet.name, planet == state.planet, planet.grid != null, state.uiAlpha, selected == null ? "null" : selected.id);
+        }
+
         if(state.uiAlpha > 0.01f){
             for(Sector sec : planet.sectors){
                 if(sec == selected) continue;
 
-                if(canSelect(sec) || sec.unlocked() || debugSelect){
+                if(SpacePlanets.isServerPlanet(planet)){
+                    //remote host planets: color by open/base state advertised by the server
+                    if(SpacePlanets.isOpen(planet, sec.id)){
+                        Color color = SpacePlanets.hasBase(planet, sec.id)
+                        ? Tmp.c2.set(Team.sharded.color)
+                        : Tmp.c2.set(Team.derelict.color).lerp(Color.white, Mathf.absin(Time.time, 10f, 1f));
+                        planets.drawSelection(sec, Tmp.c1.set(color).mul(0.8f).a(state.uiAlpha), 0.026f, -0.001f);
+                    }else{
+                        planets.fill(sec, Tmp.c1.set(shadowColor).mul(1, 1, 1, state.uiAlpha), -0.001f);
+                    }
+                }else if(canSelect(sec) || sec.unlocked() || debugSelect){
 
                     Color color =
                     sec.hasBase() ? Tmp.c2.set(Team.sharded.color).lerp(Team.crux.color, sec.hasEnemyBase() ? 0.5f : 0f) :
@@ -1430,257 +1449,262 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         }
         stable.visible = true;
 
-        float x = stable.getX(Align.center), y = stable.getY(Align.center);
-        stable.clear();
-        stable.background(Styles.black6);
+        if(SpacePlanets.isServerPlanet(sector.planet)){
+            buildServerSectorPanel(stable, sector);
+        }else{
 
-        stable.table(title -> {
-            title.add("[accent]" + sector.name() + (debugSelect && (sector.info.name != null || sector.preset != null) ? " [lightgray](" + sector.id + ")" : "")).padLeft(3);
-            if(sector.preset == null || (!sector.preset.requireUnlock)){
-                title.add().growX();
+            float x = stable.getX(Align.center), y = stable.getY(Align.center);
+            stable.clear();
+            stable.background(Styles.black6);
 
-                title.button(Icon.pencilSmall, Styles.clearNonei, () -> {
-                   ui.showTextInput("@sectors.rename", "@name", 32, sector.name(), v -> {
-                       sector.setName(v);
-                       updateSelected();
-                       rebuildList();
-                   });
-                }).size(40f).padLeft(4);
-            }
+            stable.table(title -> {
+                title.add("[accent]" + sector.name() + (debugSelect && (sector.info.name != null || sector.preset != null) ? " [lightgray](" + sector.id + ")" : "")).padLeft(3);
+                if(sector.preset == null || (!sector.preset.requireUnlock)){
+                    title.add().growX();
 
-            var icon = sector.info.contentIcon != null ?
-                new TextureRegionDrawable(sector.info.contentIcon.uiIcon) :
-                Icon.icons.get(sector.info.icon + "Small");
+                    title.button(Icon.pencilSmall, Styles.clearNonei, () -> {
+                       ui.showTextInput("@sectors.rename", "@name", 32, sector.name(), v -> {
+                           sector.setName(v);
+                           updateSelected();
+                           rebuildList();
+                       });
+                    }).size(40f).padLeft(4);
+                }
 
-            title.button(icon == null ? Icon.noneSmall : icon, Styles.clearNonei, iconSmall, () -> {
-                //TODO use IconSelectDialog
-                new Dialog(""){{
-                    closeOnBack();
-                    setFillParent(true);
+                var icon = sector.info.contentIcon != null ?
+                    new TextureRegionDrawable(sector.info.contentIcon.uiIcon) :
+                    Icon.icons.get(sector.info.icon + "Small");
 
-                    Runnable refresh = () -> {
-                        sector.saveInfo();
-                        hide();
-                        updateSelected();
-                        rebuildList();
-                    };
+                title.button(icon == null ? Icon.noneSmall : icon, Styles.clearNonei, iconSmall, () -> {
+                    //TODO use IconSelectDialog
+                    new Dialog(""){{
+                        closeOnBack();
+                        setFillParent(true);
 
-                    cont.pane(t -> {
-                        resized(true, () -> {
-                            t.clearChildren();
-                            t.marginRight(19f);
-                            t.defaults().size(48f);
+                        Runnable refresh = () -> {
+                            sector.saveInfo();
+                            hide();
+                            updateSelected();
+                            rebuildList();
+                        };
 
-                            t.button(Icon.none, Styles.squareTogglei, () -> {
-                                sector.info.icon = null;
-                                sector.info.contentIcon = null;
-                                refresh.run();
-                            }).checked(sector.info.icon == null && sector.info.contentIcon == null);
+                        cont.pane(t -> {
+                            resized(true, () -> {
+                                t.clearChildren();
+                                t.marginRight(19f);
+                                t.defaults().size(48f);
 
-                            int cols = (int)Math.min(20, Core.graphics.getWidth() / Scl.scl(52f));
-
-                            int i = 1;
-                            for(var key : accessibleIcons){
-                                var value = Icon.icons.get(key);
-
-                                t.button(value, Styles.squareTogglei, () -> {
-                                    sector.info.icon = key;
+                                t.button(Icon.none, Styles.squareTogglei, () -> {
+                                    sector.info.icon = null;
                                     sector.info.contentIcon = null;
                                     refresh.run();
-                                }).checked(key.equals(sector.info.icon));
+                                }).checked(sector.info.icon == null && sector.info.contentIcon == null);
 
-                                if(++i % cols == 0) t.row();
-                            }
+                                int cols = (int)Math.min(20, Core.graphics.getWidth() / Scl.scl(52f));
 
-                            for(ContentType ctype : defaultContentIcons){
-                                t.row();
-                                t.image().colspan(cols).growX().width(Float.NEGATIVE_INFINITY).height(3f).color(Pal.accent);
-                                t.row();
+                                int i = 1;
+                                for(var key : accessibleIcons){
+                                    var value = Icon.icons.get(key);
 
-                                i = 0;
-                                for(UnlockableContent u : content.getBy(ctype).<UnlockableContent>as()){
-                                    if(!u.isHidden() && u.unlocked()){
-                                        t.button(new TextureRegionDrawable(u.uiIcon), Styles.squareTogglei, iconMed, () -> {
-                                            sector.info.icon = null;
-                                            sector.info.contentIcon = u;
-                                            refresh.run();
-                                        }).checked(sector.info.contentIcon == u);
+                                    t.button(value, Styles.squareTogglei, () -> {
+                                        sector.info.icon = key;
+                                        sector.info.contentIcon = null;
+                                        refresh.run();
+                                    }).checked(key.equals(sector.info.icon));
 
-                                        if(++i % cols == 0) t.row();
+                                    if(++i % cols == 0) t.row();
+                                }
+
+                                for(ContentType ctype : defaultContentIcons){
+                                    t.row();
+                                    t.image().colspan(cols).growX().width(Float.NEGATIVE_INFINITY).height(3f).color(Pal.accent);
+                                    t.row();
+
+                                    i = 0;
+                                    for(UnlockableContent u : content.getBy(ctype).<UnlockableContent>as()){
+                                        if(!u.isHidden() && u.unlocked()){
+                                            t.button(new TextureRegionDrawable(u.uiIcon), Styles.squareTogglei, iconMed, () -> {
+                                                sector.info.icon = null;
+                                                sector.info.contentIcon = u;
+                                                refresh.run();
+                                            }).checked(sector.info.contentIcon == u);
+
+                                            if(++i % cols == 0) t.row();
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
-                    });
-                    buttons.button("@back", Icon.left, this::hide).size(210f, 64f);
-                }}.show();
-            }).size(40f).tooltip("@sector.changeicon");
-        }).row();
-
-        stable.image().color(Pal.accent).fillX().height(3f).pad(3f).row();
-
-        boolean locked = isLocked(sector);
-
-        if(locked){
-            stable.table(r -> {
-                r.add("@complete").colspan(2).left();
-                r.row();
-                for(Objective o : sector.preset.techNode.objectives){
-                    if(o.complete()) continue;
-
-                    r.add("> " + o.display()).color(Color.lightGray).left();
-                    r.image(o.complete() ? Icon.ok : Icon.cancel, o.complete() ? Color.lightGray : Color.scarlet).padLeft(3);
-                    r.row();
-                }
+                        buttons.button("@back", Icon.left, this::hide).size(210f, 64f);
+                    }}.show();
+                }).size(40f).tooltip("@sector.changeicon");
             }).row();
-        }else if(!sector.hasBase()){
-            stable.add(Core.bundle.get("sectors.threat") + " [accent]" + sector.displayThreat()).row();
-        }
 
-        if(sector.isAttacked()){
-            addSurvivedInfo(sector, stable, false);
-        }else if(sector.hasBase() && sector.planet.campaignRules.sectorInvasion && sector.near().contains(s -> s.hasEnemyBase() && (s.preset == null || !s.preset.requireUnlock))){
-            stable.add("@sectors.vulnerable");
-            stable.row();
-        }else if(!sector.hasBase() && sector.hasEnemyBase()){
-            stable.add("@sectors.enemybase");
-            stable.row();
-        }
+            stable.image().color(Pal.accent).fillX().height(3f).pad(3f).row();
 
-        if(sector.save != null && sector.info.resources.any()){
-            stable.table(t -> {
-                t.add("@sectors.resources").padRight(4);
-                for(UnlockableContent c : sector.info.resources){
-                    if(c == null) continue; //apparently this is possible.
-                    t.image(c.uiIcon).padRight(3).scaling(Scaling.fit).size(iconSmall);
-                }
-            }).padLeft(10f).fillX().row();
-        }
+            boolean locked = isLocked(sector);
 
-        //show which players are currently on this sector
-        if(net.active()){
-            Seq<String> names = new Seq<>();
-            String sn = PartySystem.sectorName(sector);
-            for(var e : PartySystem.playerSectors.entries()){
-                if(sn.equals(e.value)){
-                    Player pl = Groups.player.getByID(e.key);
-                    names.add(pl == null ? "[lightgray]?[]" : pl.name);
-                }
+            if(locked){
+                stable.table(r -> {
+                    r.add("@complete").colspan(2).left();
+                    r.row();
+                    for(Objective o : sector.preset.techNode.objectives){
+                        if(o.complete()) continue;
+
+                        r.add("> " + o.display()).color(Color.lightGray).left();
+                        r.image(o.complete() ? Icon.ok : Icon.cancel, o.complete() ? Color.lightGray : Color.scarlet).padLeft(3);
+                        r.row();
+                    }
+                }).row();
+            }else if(!sector.hasBase()){
+                stable.add(Core.bundle.get("sectors.threat") + " [accent]" + sector.displayThreat()).row();
             }
-            if(names.size > 0){
+
+            if(sector.isAttacked()){
+                addSurvivedInfo(sector, stable, false);
+            }else if(sector.hasBase() && sector.planet.campaignRules.sectorInvasion && sector.near().contains(s -> s.hasEnemyBase() && (s.preset == null || !s.preset.requireUnlock))){
+                stable.add("@sectors.vulnerable");
+                stable.row();
+            }else if(!sector.hasBase() && sector.hasEnemyBase()){
+                stable.add("@sectors.enemybase");
+                stable.row();
+            }
+
+            if(sector.save != null && sector.info.resources.any()){
                 stable.table(t -> {
-                    t.add("@sectors.players").padRight(4);
-                    t.add(Strings.join(", ", names)).color(Color.lightGray);
+                    t.add("@sectors.resources").padRight(4);
+                    for(UnlockableContent c : sector.info.resources){
+                        if(c == null) continue; //apparently this is possible.
+                        t.image(c.uiIcon).padRight(3).scaling(Scaling.fit).size(iconSmall);
+                    }
                 }).padLeft(10f).fillX().row();
             }
-        }
 
-        //show stored items of captured sectors: live values on the host, synced snapshot on clients
-        if(sector.hasBase() && !sector.isBeingPlayed()){
-            ObjectMap<Item, Integer> stored = new ObjectMap<>();
-            if(net.client()){
-                var snap = SectorSim.stockpiles.get(PartySystem.sectorName(sector));
-                if(snap != null){
-                    for(var e2 : snap.entries()){
-                        Item it = content.item(e2.key);
-                        if(it != null && e2.value > 0) stored.put(it, e2.value);
+            //show which players are currently on this sector
+            if(net.active()){
+                Seq<String> names = new Seq<>();
+                String sn = PartySystem.sectorName(sector);
+                for(var e : PartySystem.playerSectors.entries()){
+                    if(sn.equals(e.value)){
+                        Player pl = Groups.player.getByID(e.key);
+                        names.add(pl == null ? "[lightgray]?[]" : pl.name);
                     }
                 }
-            }else{
-                for(ItemStack s : sector.info.items){
-                    if(s.amount > 0) stored.put(s.item, s.amount);
+                if(names.size > 0){
+                    stable.table(t -> {
+                        t.add("@sectors.players").padRight(4);
+                        t.add(Strings.join(", ", names)).color(Color.lightGray);
+                    }).padLeft(10f).fillX().row();
                 }
-            }
-            if(stored.size > 0){
-                stable.table(t -> {
-                    t.add("@sectors.stockpiles").padRight(4).top();
-                    t.pane(p -> {
-                        p.left();
-                        int i = 0;
-                        for(var e2 : stored.entries()){
-                            p.image(e2.key.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
-                            p.add(e2.value + "").color(Color.lightGray).padRight(6);
-                            if(++i % 6 == 0) p.row();
-                        }
-                    }).left().maxHeight(60f);
-                }).padLeft(10f).fillX().row();
             }
 
-            //show what this sector ships and where, so clients can see logistics on the map
-            String destName = null;
-            IntMap<Float> expRates = null;
-            if(net.client()){
-                String dest = SectorSim.exportDest.get(PartySystem.sectorName(sector), "");
-                if(!dest.isEmpty()){
-                    Sector ds = PartySystem.sectorFromName(dest);
-                    destName = ds == null ? dest : ds.name();
-                    expRates = SectorSim.exportRates.get(PartySystem.sectorName(sector));
-                }
-            }else if(sector.info.destination != null && sector.info.destination != sector && sector.info.destination.hasBase()){
-                destName = sector.info.destination.name();
-                expRates = new IntMap<>();
-                for(var e2 : sector.info.export.entries()){
-                    if(e2.value.mean > 0f) expRates.put(e2.key.id, e2.value.mean);
-                }
-            }
-            if(destName != null && expRates != null && expRates.size > 0){
-                String fname = destName;
-                IntMap<Float> frates = expRates;
-                stable.table(t -> {
-                    t.add(Core.bundle.format("sectors.export", fname)).padRight(4).top();
-                    t.pane(p -> {
-                        p.left();
-                        int i = 0;
-                        for(var e2 : frates.entries()){
+            //show stored items of captured sectors: live values on the host, synced snapshot on clients
+            if(sector.hasBase() && !sector.isBeingPlayed()){
+                ObjectMap<Item, Integer> stored = new ObjectMap<>();
+                if(net.client()){
+                    var snap = SectorSim.stockpiles.get(PartySystem.sectorName(sector));
+                    if(snap != null){
+                        for(var e2 : snap.entries()){
                             Item it = content.item(e2.key);
-                            if(it == null) continue;
-                            p.image(it.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
-                            p.add(e2.value + "/s").color(Color.lightGray).padRight(6);
-                            if(++i % 5 == 0) p.row();
+                            if(it != null && e2.value > 0) stored.put(it, e2.value);
                         }
-                    }).left().maxHeight(60f);
-                }).padLeft(10f).fillX().row();
-            }
-        }
+                    }
+                }else{
+                    for(ItemStack s : sector.info.items){
+                        if(s.amount > 0) stored.put(s.item, s.amount);
+                    }
+                }
+                if(stored.size > 0){
+                    stable.table(t -> {
+                        t.add("@sectors.stockpiles").padRight(4).top();
+                        t.pane(p -> {
+                            p.left();
+                            int i = 0;
+                            for(var e2 : stored.entries()){
+                                p.image(e2.key.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
+                                p.add(e2.value + "").color(Color.lightGray).padRight(6);
+                                if(++i % 6 == 0) p.row();
+                            }
+                        }).left().maxHeight(60f);
+                    }).padLeft(10f).fillX().row();
+                }
 
-        stable.row();
-
-        if(sector.hasBase()){
-            stable.button("@stats", Icon.info, Styles.cleart, () -> showStats(sector)).height(40f).fillX().row();
-        }
-
-        if((sector.hasBase() && mode == look) || canSelect(sector) || (sector.preset != null && sector.preset.alwaysUnlocked) || debugSelect){
-            if(Vars.showSectorSubmissions){
-                String link = SectorSubmissions.getSectorThread(sector);
-                if(link != null){
-                    stable.button("@sectors.viewsubmission", Icon.link, () -> {
-                        Core.app.openURI(link);
-                    }).growX().height(54f).minWidth(170f).padTop(2f).row();
+                //show what this sector ships and where, so clients can see logistics on the map
+                String destName = null;
+                IntMap<Float> expRates = null;
+                if(net.client()){
+                    String dest = SectorSim.exportDest.get(PartySystem.sectorName(sector), "");
+                    if(!dest.isEmpty()){
+                        Sector ds = PartySystem.sectorFromName(dest);
+                        destName = ds == null ? dest : ds.name();
+                        expRates = SectorSim.exportRates.get(PartySystem.sectorName(sector));
+                    }
+                }else if(sector.info.destination != null && sector.info.destination != sector && sector.info.destination.hasBase()){
+                    destName = sector.info.destination.name();
+                    expRates = new IntMap<>();
+                    for(var e2 : sector.info.export.entries()){
+                        if(e2.value.mean > 0f) expRates.put(e2.key.id, e2.value.mean);
+                    }
+                }
+                if(destName != null && expRates != null && expRates.size > 0){
+                    String fname = destName;
+                    IntMap<Float> frates = expRates;
+                    stable.table(t -> {
+                        t.add(Core.bundle.format("sectors.export", fname)).padRight(4).top();
+                        t.pane(p -> {
+                            p.left();
+                            int i = 0;
+                            for(var e2 : frates.entries()){
+                                Item it = content.item(e2.key);
+                                if(it == null) continue;
+                                p.image(it.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
+                                p.add(e2.value + "/s").color(Color.lightGray).padRight(6);
+                                if(++i % 5 == 0) p.row();
+                            }
+                        }).left().maxHeight(60f);
+                    }).padLeft(10f).fillX().row();
                 }
             }
 
-            boolean noCandidate = hasNoCandidate(sector) && !canRequestSector(sector);
-            boolean clientLocked = isLocked(sector) && !canRequestSector(sector);
+            stable.row();
 
-            stable.button(
-                mode == select ? "@sectors.select" :
-                //multiworld: a background world instance is also "being played", but the button
-                //must only say "Resume" when THIS player is actually in the sector; otherwise
-                //every alive sector showed "Resume" and clicking it just closed the dialog.
-                //NOTE: the check uses the LOCAL player's instance, not the globally active
-                //state - background worlds are activated in turn every frame, so Vars.state
-                //frequently points at somebody else's sector
-                localPlayerSector() == sector ? "@sectors.resume" :
-                sector.hasBase() ? "@sectors.go" :
-                clientLocked ? "@locked" :
-                noCandidate ? "@sectors.nolaunchcandidate" :
-                "@sectors.launch",
-                clientLocked ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled(clientLocked || noCandidate);
+            if(sector.hasBase()){
+                stable.button("@stats", Icon.info, Styles.cleart, () -> showStats(sector)).height(40f).fillX().row();
+            }
+
+            if((sector.hasBase() && mode == look) || canSelect(sector) || (sector.preset != null && sector.preset.alwaysUnlocked) || debugSelect){
+                if(Vars.showSectorSubmissions){
+                    String link = SectorSubmissions.getSectorThread(sector);
+                    if(link != null){
+                        stable.button("@sectors.viewsubmission", Icon.link, () -> {
+                            Core.app.openURI(link);
+                        }).growX().height(54f).minWidth(170f).padTop(2f).row();
+                    }
+                }
+
+                boolean noCandidate = hasNoCandidate(sector) && !canRequestSector(sector);
+                boolean clientLocked = isLocked(sector) && !canRequestSector(sector);
+
+                stable.button(
+                    mode == select ? "@sectors.select" :
+                    //multiworld: a background world instance is also "being played", but the button
+                    //must only say "Resume" when THIS player is actually in the sector; otherwise
+                    //every alive sector showed "Resume" and clicking it just closed the dialog.
+                    //NOTE: the check uses the LOCAL player's instance, not the globally active
+                    //state - background worlds are activated in turn every frame, so Vars.state
+                    //frequently points at somebody else's sector
+                    localPlayerSector() == sector ? "@sectors.resume" :
+                    sector.hasBase() ? "@sectors.go" :
+                    clientLocked ? "@locked" :
+                    noCandidate ? "@sectors.nolaunchcandidate" :
+                    "@sectors.launch",
+                    clientLocked ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled(clientLocked || noCandidate);
+            }
+
+            stable.pack();
+            stable.setPosition(x, y, Align.center);
+
         }
-
-        stable.pack();
-        stable.setPosition(x, y, Align.center);
-
         stable.act(0f);
     }
 
@@ -1699,6 +1723,13 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             stable.add("[lightgray]" + host.address + ":" + host.port).left().row();
             stable.add(Core.bundle.format("space.players", host.players)).left().row();
         }
+
+        SecState st = SpacePlanets.stateOf(state.planet);
+        if(st != null && state.planet.hasGrid()){
+            stable.add(Core.bundle.format("space.sectorsopen", st.open.size, st.info.sectors)).left().row();
+            stable.add("@space.selectsector").left().row();
+        }
+
         stable.button("@space.connect", Icon.play, () -> SpacePlanets.connect(state.planet)).growX().height(50f).pad(6f);
 
         stable.pack();
@@ -1708,6 +1739,84 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
     boolean hasNoCandidate(Sector sector){
         return sector != sector.planet.getStartSector() && !sector.hasBase() && findLauncher(sector) == null;
+    }
+
+    /** Sector panel for a remote host's campaign planet: open/locked state,
+     * objectives, players present and a connect button. */
+    void buildServerSectorPanel(Table stable, Sector sector){
+        float x = stable.getX(Align.center), y = stable.getY(Align.center);
+        stable.clear();
+        stable.visible = true;
+        stable.background(Styles.black6);
+
+        Planet planet = sector.planet;
+        Planet real = SpacePlanets.sourcePlanet(planet);
+        Sector realSector = real != null && sector.id < real.sectors.size ? real.sectors.get(sector.id) : null;
+        String title = realSector != null && realSector.preset != null ? realSector.preset.localizedName :
+            Core.bundle.get("sector." + planet.name + "." + sector.id, "Sector " + sector.id);
+
+        stable.add("[accent]" + title).padLeft(3).row();
+        stable.image().color(Pal.accent).fillX().height(3f).pad(3f).row();
+
+        boolean open = SpacePlanets.isOpen(planet, sector.id);
+        boolean base = SpacePlanets.hasBase(planet, sector.id);
+        boolean playing = SpacePlanets.isPlaying(planet, sector.id);
+
+        if(!open){
+            stable.add("@space.sectorclosed").color(Color.gray).left().row();
+        }else if(playing){
+            stable.add("@space.sectorplaying").color(Pal.accent).left().row();
+        }else if(base){
+            stable.add("@space.sectorbase").color(Team.sharded.color).left().row();
+        }else{
+            stable.add("@space.sectoropen").color(Color.lightGray).left().row();
+        }
+
+        if(!open && realSector != null && realSector.preset != null && realSector.preset.techNode != null){
+            stable.table(r -> {
+                r.add("@space.sectorrequires").colspan(2).left();
+                r.row();
+                for(Objective o : realSector.preset.techNode.objectives){
+                    r.add("> " + o.display()).color(Color.lightGray).left();
+                    r.row();
+                }
+            }).row();
+        }
+
+        //show which players are currently on this sector
+        if(net.active()){
+            Seq<String> names = new Seq<>();
+            String sn = planet.name + ":" + sector.id;
+            if(SpacePlanets.sourceName(planet) != null){
+                sn = SpacePlanets.sourceName(planet) + ":" + sector.id;
+            }
+            for(var e : PartySystem.playerSectors.entries()){
+                if(sn.equals(e.value)){
+                    Player pl = Groups.player.getByID(e.key);
+                    names.add(pl == null ? "[lightgray]?[]" : pl.name);
+                }
+            }
+            if(names.size > 0){
+                stable.table(t -> {
+                    t.add("@sectors.players").padRight(4);
+                    t.add(Strings.join(", ", names)).color(Color.lightGray);
+                }).padLeft(10f).fillX().row();
+            }
+        }
+
+        stable.row();
+        if(open){
+            stable.button("@space.connect", Icon.play, () -> {
+                SpacePlanets.connect(planet, sector.id);
+                hide();
+            }).growX().height(50f).pad(6f);
+        }else{
+            stable.button("@locked", Icon.lock, null).growX().height(50f).pad(6f).disabled(true);
+        }
+
+        stable.pack();
+        stable.setPosition(x, y, Align.center);
+        stable.act(0f);
     }
 
     /** @return the sector the LOCAL player is actually playing, or null.
@@ -1742,6 +1851,15 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         if(selected == null) return;
 
         Sector sector = selected;
+
+        //remote host planets: connect directly through SpacePlanets, bypassing campaign logic
+        if(mode == look && SpacePlanets.isServerPlanet(sector.planet)){
+            if(SpacePlanets.isOpen(sector.planet, sector.id)){
+                SpacePlanets.connect(sector.planet, sector.id);
+                hide();
+            }
+            return;
+        }
 
         if(net.client() && mode == look){
             if(sector.isBeingPlayed()){

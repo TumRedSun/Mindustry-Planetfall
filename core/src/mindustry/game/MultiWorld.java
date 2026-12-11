@@ -725,6 +725,16 @@ public class MultiWorld {
 
       mindustry.game.MultiWorld.Instance target = getOrLoad(sector);
       if (target == null) {
+         Log.info("[multiworld] fresh landing retry for sector @ after failed load", sector.planet.name + ":" + sector.id);
+         try {
+            sectorFile(sector).delete();
+         } catch (Throwable var7) {
+            Log.err("[multiworld] failed to delete save of failed sector", var7);
+         }
+         target = getOrLoad(sector);
+      }
+
+      if (target == null) {
          if (p.con != null) {
             p.sendMessage(Core.bundle.get("party.launch.timeout"));
          }
@@ -766,6 +776,7 @@ public class MultiWorld {
             mindustry.game.PartySystem.remapPlayer(oldId, np.id);
             mindustry.game.PartySystem.playerSectors.put(np.id, mindustry.game.PartySystem.sectorName(sector));
             mindustry.game.PartySystem.sync();
+            SpaceInfo.sendToAll();
             if (wasLocal) {
                hostRebind(np);
             } else {

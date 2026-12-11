@@ -190,7 +190,7 @@ public class NetworkIO{
         String description = headless && !Config.desc.string().equals("off") ? Config.desc.string() : "";
         String map = state.map.name();
 
-        ByteBuffer buffer = ByteBuffer.allocate(500);
+        ByteBuffer buffer = ByteBuffer.allocate(4096);
 
         writeString(buffer, name, 100);
         writeString(buffer, map, 64);
@@ -206,6 +206,12 @@ public class NetworkIO{
         writeString(buffer, description, 100);
         writeString(buffer, state.rules.modeName == null ? "" : state.rules.modeName, 50);
         buffer.putShort((short)Core.settings.getInt("port", port));
+
+        //append campaign planet data so LAN discovery can show the host's real campaign planets
+        String planetData = SpaceInfo.planetDataForPing();
+        byte[] pbytes = planetData.getBytes(charset);
+        buffer.putInt(pbytes.length);
+        buffer.put(pbytes, 0, Math.min(pbytes.length, buffer.remaining()));
         return buffer;
     }
 
@@ -227,7 +233,19 @@ public class NetworkIO{
         short port = buffer.getShort();
         int hostPort = port != 0 ? port : Vars.port;
 
-        return new Host(ping, host, hostAddress, hostPort, map, wave, players, version, vertype, gamemode, limit, description, modeName.isEmpty() ? null : modeName);
+        Host result = new Host(ping, host, hostAddress, hostPort, map, wave, players, version, vertype, gamemode, limit, description, modeName.isEmpty() ? null : modeName);
+
+        //read the appended campaign planet data, if present (older servers don't send it)
+        if(buffer.remaining() >= 4){
+            int len = buffer.getInt();
+            if(len > 0 && len <= buffer.remaining()){
+                byte[] bytes = new byte[len];
+                buffer.get(bytes);
+                result.planets = SpaceInfo.parsePlanetData(new String(bytes, charset));
+            }
+        }
+
+        return result;
     }
 
     private static void writeString(ByteBuffer buffer, String string, int maxlen){

@@ -149,6 +149,11 @@ public class PlanetRenderer implements Disposable{
 
         planet.drawClouds(params, cam.combined, planet.getTransform(mat));
 
+        if(OS.hasProp("space.test") && planet.name.startsWith("srv-")){
+            Log.info("[pr] transparent planet=@ hasGrid=@ isParams=@ drawUi=@ visible=@",
+                planet.name, planet.hasGrid(), planet == params.planet, params.drawUi, planet.visible());
+        }
+
         if(planet.hasGrid() && planet == params.planet && params.drawUi){
             renderSectors(planet, params);
         }
@@ -173,7 +178,7 @@ public class PlanetRenderer implements Disposable{
 
         Vec3 center = planet.parent.position;
         float radius = planet.orbitRadius;
-        int points = (int)(radius * 10);
+        int points = Mathf.clamp((int)(radius * 10), 3, 4096);
         Angles.circleVectors(points, radius, (cx, cy) -> batch.vertex(Tmp.v32.set(center).add(cx, 0, cy), Pal.gray.write(Tmp.c1).a(params.uiAlpha)));
         batch.flush(Gl.lineLoop);
     }
