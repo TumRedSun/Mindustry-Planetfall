@@ -71,11 +71,11 @@ jobs:
           gh release delete latest --cleanup-tag --yes 2>/dev/null || true
           gh release create latest out/* \
             --title "Planetfall nightly build ($STAMP)" \
-            --notes "Автоматическая ночная сборка Mindustry Planetfall от $STAMP (UTC).
+            --notes "Automatic nightly build of Mindustry Planetfall, $STAMP (UTC).
 
-            - \`*-client.jar\` — десктопный клиент (Java 17+)
-            - \`*-server.jar\` — выделенный сервер (Java 17+)
-            - \`*.apk\` — Android-сборка
+            - \`*-client.jar\` — desktop client (Java 17+)
+            - \`*-server.jar\` — dedicated server (Java 17+)
+            - \`*.apk\` — Android build
 
-            Собрано из коммита ${{ github.sha }}." \
+            Built from commit ${{ github.sha }}." \
             --latest
