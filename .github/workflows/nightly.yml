@@ -28,9 +28,11 @@ jobs:
       - name: Clone Arc locally
         run: |
           ARC_HASH=$(grep '^archash=' gradle.properties | cut -d= -f2)
+          # resolve short hash to full SHA (git fetch only accepts full SHAs)
+          FULL=$(curl -sf "https://api.github.com/repos/Anuken/Arc/commits/$ARC_HASH" | grep -m1 '"sha"' | cut -d'"' -f4)
           git clone -q --depth 1 https://github.com/Anuken/Arc.git ../Arc
           cd ../Arc
-          git fetch -q --depth 1 origin "$ARC_HASH"
+          git fetch -q --depth 1 origin "$FULL"
           git checkout -q FETCH_HEAD
 
       - name: Decode signing keystore
