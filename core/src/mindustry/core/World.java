@@ -37,19 +37,25 @@ public class World{
     private boolean generating, invalidMap;
     private ObjectMap<Map, Runnable> customMapLoaders = new ObjectMap<>();
 
+    /** When true, loading this world does not fire global load events (multiworld instance setup). */
+    public boolean suppressLoadEvents = false;
+
     public World(){
         Events.on(TileChangeEvent.class, e -> tileChanges ++);
         Events.on(TileFloorChangeEvent.class, e -> floorChanges ++);
 
-        Events.on(WorldLoadEvent.class, e -> {
-            tileChanges = -1;
-            floorChanges = -1;
+        Events.on(WorldLoadEvent.class, e -> onWorldLoaded());
+    }
 
-            //make each building check if it can update in the given map area
-            for(var build : Groups.build){
-                build.checkAllowUpdate();
-            }
-        });
+    /** Per-world load logic (also invoked explicitly by the multiworld loader). */
+    public void onWorldLoaded(){
+        tileChanges = -1;
+        floorChanges = -1;
+
+        //make each building check if it can update in the given map area
+        for(var build : Groups.build){
+            build.checkAllowUpdate();
+        }
     }
 
     /** Adds a custom handler function for loading a custom map - usually a generated one. */
@@ -215,7 +221,17 @@ public class World{
      * A WorldLoadEvent will be fire.
      */
     public void endMapLoad(){
+        if(suppressLoadEvents){
+            //multiworld instance: still do the proximity/darkness work, skip the global events
+            finishMapLoad();
+            return;
+        }
         Events.fire(new WorldLoadEndEvent());
+        finishMapLoad();
+        Events.fire(new WorldLoadEvent());
+    }
+
+    private void finishMapLoad(){
 
         for(Tile tile : tiles){
             //remove legacy blocks; they need to stop existing
@@ -234,7 +250,6 @@ public class World{
         Groups.resize(-finalWorldBounds, -finalWorldBounds, tiles.width * tilesize + finalWorldBounds * 2, tiles.height * tilesize + finalWorldBounds * 2);
 
         generating = false;
-        Events.fire(new WorldLoadEvent());
     }
 
     public Rect getQuadBounds(Rect in){

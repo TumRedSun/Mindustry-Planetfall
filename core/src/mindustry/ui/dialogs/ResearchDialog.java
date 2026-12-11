@@ -109,8 +109,6 @@ public class ResearchDialog extends BaseDialog{
 
         margin(0f).marginBottom(8);
         cont.stack(titleTable, view = new View(), itemDisplay = new ItemsDisplay()).grow();
-        itemDisplay.visible(() -> !net.client());
-
         titleTable.toFront();
 
         shouldPause = true;
@@ -228,16 +226,30 @@ public class ResearchDialog extends BaseDialog{
                     rootPlanets.add(Planets.serpulo);
                 }
 
-                //add global counts of each sector
-                for(Planet planet : rootPlanets){
-                    for(Sector sector : planet.sectors){
-                        if(sector.hasBase() && !sector.isFrozen()){
-                            ItemSeq cached = sector.items();
-                            cache.put(sector, cached);
-                            cached.each((item, amount) -> {
-                                values[item.id] += Math.max(amount, 0);
-                                total += Math.max(amount, 0);
-                            });
+                if(net.client()){
+                    //clients receive real item totals from the server; sector info is not available locally
+                    for(Planet planet : rootPlanets){
+                        int[] arr = Logic.researchTotals.get(planet.name);
+                        if(arr == null) continue;
+                        for(Item item : content.items()){
+                            if(item.id < arr.length && arr[item.id] > 0){
+                                values[item.id] += arr[item.id];
+                                total += arr[item.id];
+                            }
+                        }
+                    }
+                }else{
+                    //add global counts of each sector
+                    for(Planet planet : rootPlanets){
+                        for(Sector sector : planet.sectors){
+                            if(sector.hasBase() && !sector.isFrozen()){
+                                ItemSeq cached = sector.items();
+                                cache.put(sector, cached);
+                                cached.each((item, amount) -> {
+                                    values[item.id] += Math.max(amount, 0);
+                                    total += Math.max(amount, 0);
+                                });
+                            }
                         }
                     }
                 }
@@ -459,33 +471,31 @@ public class ResearchDialog extends BaseDialog{
                 button.resizeImage(32f);
                 button.getImage().setScaling(Scaling.fit);
                 button.visible(() -> node.visible);
-                if(!net.client()){
-                    button.clicked(() -> {
-                        if(moved) return;
+                button.clicked(() -> {
+                    if(moved) return;
 
-                        if(mobile){
-                            hoverNode = button;
-                            rebuild();
-                            float right = infoTable.getRight();
-                            if(right > Core.graphics.getWidth()){
-                                float moveBy = right - Core.graphics.getWidth();
-                                addAction(new RelativeTemporalAction(){
-                                    {
-                                        setDuration(0.1f);
-                                        setInterpolation(Interp.fade);
-                                    }
+                    if(mobile){
+                        hoverNode = button;
+                        rebuild();
+                        float right = infoTable.getRight();
+                        if(right > Core.graphics.getWidth()){
+                            float moveBy = right - Core.graphics.getWidth();
+                            addAction(new RelativeTemporalAction(){
+                                {
+                                    setDuration(0.1f);
+                                    setInterpolation(Interp.fade);
+                                }
 
-                                    @Override
-                                    protected void updateRelative(float percentDelta){
-                                        panX -= moveBy * percentDelta;
-                                    }
-                                });
-                            }
-                        }else if(canSpend(node.node) && locked(node.node)){
-                            spend(node.node);
+                                @Override
+                                protected void updateRelative(float percentDelta){
+                                    panX -= moveBy * percentDelta;
+                                }
+                            });
                         }
-                    });
-                }
+                    }else if(canSpend(node.node) && locked(node.node)){
+                        spend(node.node);
+                    }
+                });
 
                 button.hovered(() -> {
                     if(!mobile && hoverNode != button && node.visible){
@@ -503,10 +513,10 @@ public class ResearchDialog extends BaseDialog{
                 button.userObject = node.node;
                 button.setSize(nodeSize);
                 button.update(() -> {
-                    button.setDisabled(net.client() && !mobile);
+                    button.setDisabled(false);
                     float offset = (Core.graphics.getHeight() % 2) / 2f;
                     button.setPosition(node.x + panX + width / 2f, node.y + panY + height / 2f + offset, Align.center);
-                    button.getStyle().up = !locked(node.node) ? Tex.buttonOver : !selectable(node.node) || (!canSpend(node.node) && !net.client()) ? Tex.buttonRed : Tex.button;
+                    button.getStyle().up = !locked(node.node) ? Tex.buttonOver : !selectable(node.node) || !canSpend(node.node) ? Tex.buttonRed : Tex.button;
 
                     ((TextureRegionDrawable)button.getStyle().imageUp).setRegion(node.selectable ? node.node.content.uiIcon : Icon.lock.getRegion());
                     button.getImage().setColor(!locked(node.node) ? Color.white : node.selectable ? Color.gray : Pal.gray);
@@ -549,7 +559,10 @@ public class ResearchDialog extends BaseDialog{
         }
 
         boolean canSpend(TechNode node){
-            if(!selectable(node) || net.client()) return false;
+            //clients do not have sector item data or full sector info; the server validates everything
+            if(net.client()) return locked(node);
+
+            if(!selectable(node)) return false;
 
             if(node.requirements.length == 0) return true;
 
@@ -565,7 +578,11 @@ public class ResearchDialog extends BaseDialog{
         }
 
         void spend(TechNode node){
-            if(net.client()) return;
+            //clients ask the server to perform the research; it validates and broadcasts the result
+            if(net.client()){
+                Call.requestResearch(node.content);
+                return;
+            }
 
             boolean complete = true;
 
@@ -674,9 +691,7 @@ public class ResearchDialog extends BaseDialog{
                     desc.row();
                     if(locked(node) || (debugShowRequirements && !net.client())){
 
-                        if(net.client()){
-                            desc.add("@locked").color(Pal.remove);
-                        }else{
+                        {
                             desc.table(t -> {
                                 t.left();
                                 if(selectable){
@@ -755,7 +770,7 @@ public class ResearchDialog extends BaseDialog{
                     }
                 }).pad(9).left().growX();
 
-                if(mobile && locked(node) && !net.client()){
+                if(mobile && locked(node)){
                     b.row();
                     b.button("@research", Icon.ok, new TextButtonStyle(){{
                         disabled = Tex.button;

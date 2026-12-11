@@ -22,6 +22,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.editor.*;
 import mindustry.game.EventType.*;
+import mindustry.game.SpacePlanets;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.logic.*;
@@ -219,6 +220,7 @@ public class UI implements ApplicationListener, Loadable{
         maps = new EditorMapsDialog();
         content = new ContentInfoDialog();
         planet = new PlanetDialog();
+        SpacePlanets.init();
         research = new ResearchDialog();
         mods = new ModsDialog();
         schematics = new SchematicsDialog();

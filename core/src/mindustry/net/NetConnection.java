@@ -33,6 +33,8 @@ public abstract class NetConnection{
     public Seq<Syncc> localEntities = new Seq<>(false);
 
     //TODO: refactor to state enum
+    /** The multiworld sector instance this connection plays in (MultiWorld.Instance). */
+    public @Nullable Object multiWorld;
     public boolean hasConnected, hasBegunConnecting, determiningAssets, receivingAssets, hasDisconnected;
     public float viewWidth, viewHeight, viewX, viewY;
 

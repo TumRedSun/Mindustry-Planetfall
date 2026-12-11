@@ -7,6 +7,8 @@ import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.TaskQueue;
 import arc.util.*;
+import mindustry.*;
+import mindustry.Vars;
 import mindustry.annotations.Annotations.*;
 import mindustry.core.*;
 import mindustry.game.EventType.*;
@@ -107,6 +109,8 @@ public class Pathfinder implements Runnable{
     boolean needsRefresh;
     /** Last time flowfields were refreshed, for timestamp-based refresh interval. */
     private long lastRefreshTime;
+    /** The world this pathfinder belongs to (multiworld); null = any world. */
+    public @Nullable World boundWorld;
     /** Minimum interval between flowfield refreshes in milliseconds. */
     private static final long refreshIntervalMs = 100;
 
@@ -114,40 +118,17 @@ public class Pathfinder implements Runnable{
         clearCache();
 
         Events.on(WorldLoadEvent.class, event -> {
-            stop();
-
-            //reset and update internal tile array
-            tiles = new int[world.width() * world.height()];
-            wwidth = world.width();
-            wheight = world.height();
-            threadList = new Seq<>();
-            mainList = new Seq<>();
-            clearCache();
-
-            for(int i = 0; i < tiles.length; i++){
-                Tile tile = world.tiles.geti(i);
-                tiles[i] = packTile(tile);
-            }
-
-            //don't bother setting up paths unless necessary
-            if(state.rules.waveTeam.needsFlowField() && !net.client()){
-                preloadPath(getField(state.rules.waveTeam, costGround, fieldCore));
-                Log.debug("Preloading ground enemy flowfield.");
-
-                //preload water on naval maps
-                if(spawner.getSpawns().contains(t -> t.floor().isLiquid)){
-                    preloadPath(getField(state.rules.waveTeam, costNaval, fieldCore));
-                    Log.debug("Preloading naval enemy flowfield.");
-                }
-
-            }
-
-            start();
+            if(boundWorld != null && Vars.world != boundWorld) return;
+            loadWorld();
         });
 
-        Events.on(ResetEvent.class, event -> stop());
+        Events.on(ResetEvent.class, event -> {
+            if(boundWorld != null && Vars.world != boundWorld) return;
+            stop();
+        });
 
         Events.on(TileChangeEvent.class, event -> {
+            if(boundWorld != null && Vars.world != boundWorld) return;
             if(state.isEditor()) return;
 
             updateTile(event.tile);
@@ -155,6 +136,7 @@ public class Pathfinder implements Runnable{
 
         //remove nearSolid flag for tiles
         Events.on(TilePreChangeEvent.class, event -> {
+            if(boundWorld != null && Vars.world != boundWorld) return;
             if(state.isEditor()) return;
 
             Tile tile = event.tile;
@@ -185,6 +167,7 @@ public class Pathfinder implements Runnable{
         });
 
         Events.run(Trigger.afterGameUpdate, () -> {
+            if(boundWorld != null && Vars.world != boundWorld) return;
             if(!needsRefresh) return;
 
             long now = Time.millis();
@@ -281,7 +264,7 @@ public class Pathfinder implements Runnable{
     }
 
     /** Starts or restarts the pathfinding thread. */
-    private void start(){
+    public void start(){
         stop();
         if(net.client()) return;
 
@@ -291,8 +274,41 @@ public class Pathfinder implements Runnable{
         thread.start();
     }
 
+    /** (Re)initializes the pathfinding grid for the currently active world and starts the thread. */
+    public void loadWorld(){
+        stop();
+
+        //reset and update internal tile array
+        tiles = new int[world.width() * world.height()];
+        wwidth = world.width();
+        wheight = world.height();
+        threadList = new Seq<>();
+        mainList = new Seq<>();
+        clearCache();
+
+        for(int i = 0; i < tiles.length; i++){
+            Tile tile = world.tiles.geti(i);
+            tiles[i] = packTile(tile);
+        }
+
+        //don't bother setting up paths unless necessary
+        if(state.rules.waveTeam.needsFlowField() && !net.client()){
+            preloadPath(getField(state.rules.waveTeam, costGround, fieldCore));
+            Log.debug("Preloading ground enemy flowfield.");
+
+            //preload water on naval maps
+            if(spawner.getSpawns().contains(t -> t.floor().isLiquid)){
+                preloadPath(getField(state.rules.waveTeam, costNaval, fieldCore));
+                Log.debug("Preloading naval enemy flowfield.");
+            }
+
+        }
+
+        start();
+    }
+
     /** Stops the pathfinding thread. */
-    private void stop(){
+    public void stop(){
         if(thread != null){
             thread.interrupt();
             thread = null;

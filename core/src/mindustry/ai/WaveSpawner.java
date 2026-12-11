@@ -6,6 +6,8 @@ import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
+import mindustry.*;
+import mindustry.Vars;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
 import mindustry.core.*;
@@ -27,11 +29,21 @@ public class WaveSpawner{
     private boolean spawning = false;
     private boolean any = false;
     private Tile firstSpawn = null;
+    /** The world this spawner belongs to (multiworld); null = any world. */
+    public @Nullable World boundWorld;
+
+    boolean isMine(){
+        return boundWorld == null || Vars.world == boundWorld;
+    }
 
     public WaveSpawner(){
-        Events.on(WorldLoadEvent.class, e -> reset());
+        Events.on(WorldLoadEvent.class, e -> {
+            if(!isMine()) return;
+            reset();
+        });
 
         Events.on(TileOverlayChangeEvent.class, e -> {
+            if(!isMine()) return;
             if(e.previous == Blocks.spawn) spawns.remove(e.tile);
             if(e.overlay == Blocks.spawn) spawns.add(e.tile);
         });

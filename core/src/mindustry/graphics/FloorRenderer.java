@@ -120,8 +120,21 @@ public class FloorRenderer{
     }
 
     public void drawFloor(boolean processChanges, boolean cacheIgnoreWalls){
-        if(cache == null){
+        if(cache == null || cache.length == 0 || cache[0].length == 0){
             return;
+        }
+
+        //multiworld: the visible world can be swapped without a WorldLoadEvent (context
+        //switching) or be a transient empty one (logic.reset zeroes tiles). If the cache
+        //dimensions no longer match the current world, rebuild it - drawing with a stale
+        //cache crashes with ArrayIndexOutOfBoundsException.
+        int chunksx = Mathf.ceil((float)(world.width()) / chunksize), chunksy = Mathf.ceil((float)(world.height()) / chunksize);
+        if(chunksx == 0 || chunksy == 0){
+            return;
+        }
+        if(cache.length != chunksx || cache[0].length != chunksy){
+            reload();
+            if(cache == null) return;
         }
 
         Camera camera = Core.camera;
@@ -184,7 +197,7 @@ public class FloorRenderer{
     }
 
     public void beginDraw(){
-        if(cache == null){
+        if(cache == null || cache.length == 0 || cache[0].length == 0){
             return;
         }
 
@@ -205,7 +218,7 @@ public class FloorRenderer{
     }
 
     public void drawLayer(CacheLayer layer, boolean checkChanges){
-        if(cache == null){
+        if(cache == null || cache.length == 0 || cache[0].length == 0){
             return;
         }
 
@@ -362,6 +375,13 @@ public class FloorRenderer{
         }
 
         int chunksx = Mathf.ceil((float)(world.width()) / chunksize), chunksy = Mathf.ceil((float)(world.height()) / chunksize);
+        if(world.width() == 0 || world.height() == 0 || chunksx == 0 || chunksy == 0){
+            //empty/placeholder world (engine reset or multiworld context swap):
+            //a zero-length cache would crash the next draw frame - keep it null instead
+            cache = null;
+            dirty = null;
+            return;
+        }
         cache = new ChunkMesh[chunksx][chunksy][dynamic ? 0 : CacheLayer.all.length];
         dirty = new boolean[chunksx][chunksy];
 

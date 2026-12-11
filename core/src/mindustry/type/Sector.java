@@ -12,6 +12,7 @@ import mindustry.*;
 import mindustry.content.*;
 import mindustry.game.Saves.*;
 import mindustry.game.*;
+import mindustry.game.MultiWorld;
 import mindustry.gen.*;
 import mindustry.graphics.g3d.PlanetGrid.*;
 import mindustry.ui.*;
@@ -133,7 +134,21 @@ public class Sector{
 
     /** @return whether the player has a base (active save with a core) here. */
     public boolean hasBase(){
-        return save != null && info.hasCore && !(Vars.state.isGame() && Vars.state.rules.sector == this && state.gameOver);
+        //dedicated multiworld servers have no per-sector saves; sector info is the only state source.
+        //hasCore defaults to true, so also require that this world actually played the sector (attempts > 0).
+        boolean saved = save != null || (headless && info.hasCore && info.attempts > 0);
+        boolean lostHere = Vars.state.isGame() && Vars.state.rules.sector == this && state.gameOver;
+        if(!lostHere){
+            //index loop: see isBeingPlayed() note about arc pooled iterators
+            for(int i = 0; i < MultiWorld.instances.size; i++){
+                var inst = MultiWorld.instances.get(i);
+                if(inst.sector == this && inst.state.isGame() && inst.state.gameOver){
+                    lostHere = true;
+                    break;
+                }
+            }
+        }
+        return saved && info.hasCore && !lostHere;
     }
 
     public boolean isFrozen(){
@@ -147,7 +162,21 @@ public class Sector{
 
     public boolean isBeingPlayed(){
         //after the launch dialog, a sector is no longer considered being played
-        return Vars.state.isGame() && Vars.state.rules.sector == this && !Vars.state.gameOver && !net.client();
+        //multiworld: a sector is "being played" if ANY loaded world instance simulates it
+        if(net.client()){
+            return Vars.state.isGame() && Vars.state.rules.sector == this && !Vars.state.gameOver;
+        }
+        //index loop, NOT a for-each: arc Seq pools its iterators, and any other iteration
+        //of the shared MultiWorld.instances seq (e.g. async load tasks on the Timer thread)
+        //can clobber them -> NoSuchElementException crash. Index loops are always safe.
+        for(int i = 0; i < MultiWorld.instances.size; i++){
+            var inst = MultiWorld.instances.get(i);
+            if(inst.sector == this && inst.state.isGame() && !inst.state.gameOver) return true;
+        }
+        if(MultiWorld.instances.isEmpty()){
+            return Vars.state.isGame() && Vars.state.rules.sector == this && !Vars.state.gameOver && !net.client();
+        }
+        return false;
     }
 
     public String name(){
@@ -218,6 +247,22 @@ public class Sector{
 
     public void addItems(ItemSeq items){
 
+        //multiworld: deliver straight into the world instance that plays this sector
+        //index loop: see isBeingPlayed() note about arc pooled iterators
+        if(!net.client()){
+            for(int i = 0; i < MultiWorld.instances.size; i++){
+                var inst = MultiWorld.instances.get(i);
+                if(inst.sector != this) continue;
+                var core = inst.state.rules.defaultTeam.core();
+                if(core != null){
+                    ItemModule storage = inst.state.rules.defaultTeam.items();
+                    int cap = core.storageCapacity;
+                    items.each((item, amount) -> storage.add(item, Math.min(cap - storage.get(item), amount)));
+                    return;
+                }
+            }
+        }
+
         if(isBeingPlayed()){
             if(state.rules.defaultTeam.core() != null){
                 ItemModule storage = state.rules.defaultTeam.items();
@@ -234,6 +279,19 @@ public class Sector{
     /** @return items currently in this sector, taking into account playing state. */
     public ItemSeq items(){
         ItemSeq count = new ItemSeq();
+
+        //multiworld: read the live core items of the world instance that plays this sector
+        //index loop: see isBeingPlayed() note about arc pooled iterators
+        if(!net.client()){
+            for(int i = 0; i < MultiWorld.instances.size; i++){
+                var inst = MultiWorld.instances.get(i);
+                if(inst.sector != this) continue;
+                if(inst.state.rules.defaultTeam.core() != null){
+                    count.add(inst.state.rules.defaultTeam.items());
+                }
+                return count;
+            }
+        }
 
         //for sectors being played on, add items directly
         if(isBeingPlayed()){

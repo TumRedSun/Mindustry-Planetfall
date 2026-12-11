@@ -8,6 +8,8 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.ai.types.*;
 import mindustry.content.*;
+import mindustry.core.World;
+import mindustry.Vars;
 import mindustry.entities.*;
 import mindustry.entities.Units.*;
 import mindustry.game.EventType.*;
@@ -50,24 +52,41 @@ public class BlockIndexer{
     /** Maps block flag to a list of floor tiles that have it. */
     private Seq<Tile>[] floorMap;
 
+    /** The world this indexer belongs to (multiworld); null = any world. */
+    public @Nullable World boundWorld;
+
+    boolean isMine(){
+        return boundWorld == null || Vars.world == boundWorld;
+    }
+
     public BlockIndexer(){
         clearFlags();
 
         Events.on(TilePreChangeEvent.class, event -> {
+            if(!isMine()) return;
             removeIndex(event.tile);
         });
 
         Events.on(TileChangeEvent.class, event -> {
+            if(!isMine()) return;
             addIndex(event.tile);
         });
 
         Events.on(TileFloorChangeEvent.class, event -> {
+            if(!isMine()) return;
             removeFloorIndex(event.tile, event.previous);
             addFloorIndex(event.tile, event.floor);
         });
 
         Events.on(WorldLoadEvent.class, event -> {
-            damagedTiles = new Seq[Team.all.length];
+            if(!isMine()) return;
+            loadWorld();
+        });
+    }
+
+    /** (Re)initializes all tile indexes for the currently active world. */
+    public void loadWorld(){
+        damagedTiles = new Seq[Team.all.length];
             flagMap = new Seq[Team.all.length][BlockFlag.all.length];
             floorMap = new Seq[BlockFlag.all.length];
             activeTeams = new Seq<>(Team.class);
@@ -124,7 +143,6 @@ public class BlockIndexer{
                     PrebuildAI.sortPlans(data.plans);
                 }
             }
-        });
     }
 
     public Seq<Item> getAllPresentOres(){

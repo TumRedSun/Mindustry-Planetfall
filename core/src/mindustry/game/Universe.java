@@ -61,7 +61,12 @@ public class Universe{
 
     /** Update planet rotations, global time and relevant state. */
     public void update(){
+        updateCampaign();
+        updateSectorLight();
+    }
 
+    /** Global campaign economy: seconds + auto turns. Runs once per frame even with many worlds. */
+    public void updateCampaign(){
         //only update time when not in multiplayer
         if(!net.client()){
             secondCounter += Time.delta / 60f;
@@ -83,8 +88,12 @@ public class Universe{
                 }
             }
         }
+    }
 
-        if(state.hasSector() && state.getSector().planet.updateLighting && !(state.getSector().preset != null && state.getSector().preset.noLighting)){
+    /** Per-world sector lighting; runs under the world's own context. */
+    public void updateSectorLight(){
+        if(!state.hasSector()) return;
+        if(state.getSector().planet.updateLighting && !(state.getSector().preset != null && state.getSector().preset.noLighting)){
             var planet = state.getSector().planet;
             //update sector light
             float light = state.getSector().getLight();

@@ -66,6 +66,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     public float presetShow = 0f;
     public boolean showed = false, sectorsShown;
     public String searchText = "";
+    /** True when the dialog was opened as the "Space" menu (planets + server planets, nickname row). */
+    public boolean spaceMode = false;
+    /** Countdown to the next LAN re-discovery while the dialog is open (seconds). */
+    float discoverTimer = 0f;
 
     public Table sectorTop = new Table(), notifs = new Table(), expandTable = new Table();
     public Label hoverLabel = new Label("");
@@ -73,6 +77,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     private Texture[] planetTextures;
     private Element mainView;
     private SectorSelectDialog selectDialog = new SectorSelectDialog();
+    private ScrollPane planetListPane;
+    private Table planetListTable;
 
     public PlanetDialog(){
         super("", Styles.fullDialog);
@@ -171,6 +177,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                     var hit = scene.hit(x, y, true);
                     if(hit == mainView){
                         viewPlanet(hovered, false);
+                        //server planets show a connect panel instead of sector info
+                        if(SpacePlanets.isServerPlanet(hovered)){
+                            updateSelected();
+                        }
                     }
                 }
             }
@@ -180,6 +190,7 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         //show selection of Erekir/Serpulo campaign if the user has no bases, and hasn't selected yet (essentially a "have they played campaign before" check)
         shown(() -> {
+            if(spaceMode) return;
             if(!settings.getBool("campaignselect") && !content.planets().contains(p -> p.sectors.contains(Sector::hasBase))){
                 var diag = new BaseDialog("@campaign.select");
 
@@ -233,22 +244,39 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         }
     }
 
+    /** Opens the dialog as the "Space" menu: the whole solar system with campaign
+     * planets and LAN servers as planets, plus the nickname row on top. */
+    public Dialog showSpace(){
+        SpacePlanets.beginDiscovery();
+        return showImpl(true);
+    }
+
     /** show with no limitations, just as a map. */
     @Override
     public Dialog show(){
-        if(net.client()){
-            ui.showInfo("@map.multiplayer");
-            return this;
-        }
+        SpacePlanets.beginDiscovery();
+        return showImpl(false);
+    }
 
+    Dialog showImpl(boolean space){
+        spaceMode = space;
+
+        //clients can view the planet map just like the host
         //view current planet by default
-        if(Vars.state.rules.sector != null){
+        if(space){
+            state.planet = Planets.sun;
+            //top-down camera over the system
+            state.camPos.set(0f, 4f, 1.2f);
+        }else if(Vars.state.rules.sector != null){
             state.planet = Vars.state.rules.sector.planet;
             settings.put("lastplanet", state.planet.name);
         }
 
         if(!selectable(state.planet)){
             state.planet = Planets.serpulo;
+        }
+        if(state.planet == Planets.sun){
+            state.otherCamPos = null;
         }
 
         rebuildButtons();
@@ -287,6 +315,11 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             lookAt(state.planet.getLastSector());
         }
 
+        //the list content depends on the mode and on planets created by server discovery,
+        //so it must be rebuilt on EVERY open - otherwise new servers stay invisible until
+        //the dialog is closed and reopened again
+        rebuildPlanetList();
+
         return super.show();
     }
 
@@ -299,12 +332,14 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             buttons.add(sectorTop).colspan(2).fillX().row();
             addBack();
             addTech();
+            addParty();
         }else{
             addBack();
             buttons.add().growX();
             buttons.add(sectorTop).minWidth(230f);
             buttons.add().growX();
             addTech();
+            addParty();
         }
     }
 
@@ -314,6 +349,122 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
     void addTech(){
         buttons.button("@techtree", Icon.tree, () -> ui.research.show()).size(200f, 54f).visible(() -> mode == look).pad(2).bottom();
+    }
+
+    void addParty(){
+        buttons.button("@party", Icon.players, this::showPartyMenu).size(200f, 54f).visible(() -> mode == look).pad(2).bottom();
+    }
+
+    void showPartyMenu(){
+        if(!net.active()){
+            ui.showInfo("@party.local");
+            return;
+        }
+
+        BaseDialog dialog = new BaseDialog("@party");
+        dialog.addCloseButton();
+
+        Table content = dialog.cont;
+        content.update(() -> {
+            if(!partyMenuDirty) return;
+            partyMenuDirty = false;
+            content.clearChildren();
+            buildPartyTable(content);
+            dialog.pack();
+        });
+
+        buildPartyTable(content);
+        dialog.show();
+    }
+
+    /** Set by {@link #partyListener} whenever party data changes and open menus should refresh. */
+    static boolean partyMenuDirty = false;
+    static final Cons<PartyUpdateEvent> partyListener = e -> partyMenuDirty = true;
+    static{
+        Events.on(PartyUpdateEvent.class, partyListener);
+    }
+
+    void buildPartyTable(Table t){
+        PartySystem.Party my = PartySystem.partyOf(player.id);
+
+        t.margin(12f);
+        t.defaults().pad(4f);
+
+        if(my != null){
+            t.add("@party.members").color(Pal.accent).left().row();
+
+            for(int i = 0; i < my.members.size; i++){
+                int id = my.members.get(i);
+                Player member = Groups.player.getByID(id);
+                String name = member == null ? "[lightgray]?[]" : member.name;
+                boolean master = my.master == id;
+                boolean invis = my.invisible.contains(id);
+
+                t.table(row -> {
+                    //master is marked with an underline, like requested
+                    if(master){
+                        row.table(u -> {
+                            u.add(name).left();
+                            u.row();
+                            u.image().color(Pal.accent).growX().height(2f);
+                        }).left();
+                    }else{
+                        row.add(name).left();
+                    }
+                    row.add(master ? "@party.master" : "@party.slave").color(Color.lightGray).padLeft(8f);
+                    if(invis){
+                        row.add("@party.invisible").color(Color.gray).padLeft(8f);
+                    }
+                    //show which sector this member is currently on
+                    Sector psec = PartySystem.sectorFromName(PartySystem.playerSectors.get(id, ""));
+                    if(psec != null){
+                        String sname = psec.preset != null ? psec.preset.localizedName : psec.planet.localizedName + " #" + psec.id;
+                        row.add("[lightgray]" + sname + "[]").padLeft(8f);
+                    }
+                }).fillX().left().row();
+            }
+
+            t.row();
+
+            t.button("@party.leave", Icon.cancel, () -> {
+                Call.leaveParty();
+            }).size(200f, 44f).row();
+
+            if(!PartySystem.isMaster(player.id)){
+                t.button("@party.invisible", Icon.eyeOffSmall, Styles.fullTogglet, () -> {
+                    Call.setPartyInvisible(!PartySystem.isInvisible(player.id));
+                }).update(b -> b.setChecked(PartySystem.isInvisible(player.id))).size(200f, 44f).row();
+            }else{
+                t.add("@party.master.info").color(Color.gray).row();
+            }
+        }else{
+            t.button("@party.create", Icon.add, () -> {
+                Call.createParty();
+            }).size(200f, 44f).row();
+
+            t.add("@party.available").color(Pal.accent).left().row();
+
+            if(PartySystem.parties.size == 0){
+                t.add("@party.none").color(Color.gray).row();
+            }
+
+            for(PartySystem.Party p : PartySystem.parties.values()){
+                Player master = Groups.player.getByID(p.master);
+                String masterName = master == null ? "[lightgray]?[]" : master.name;
+
+                t.table(row -> {
+                    row.table(u -> {
+                        u.add("#" + p.id + " [lightgray]-[] " + masterName).left();
+                        u.row();
+                        u.image().color(Pal.accent).growX().height(2f);
+                    }).left();
+                    row.add("(" + p.members.size + ")").color(Color.lightGray).padLeft(8f);
+                    row.button("@party.join", () -> {
+                        Call.joinParty(p.id);
+                    }).size(100f, 36f).padLeft(8f);
+                }).fillX().left().row();
+            }
+        }
     }
 
     public void showOverview(){
@@ -478,7 +629,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }
         }
 
-        Sector current = Vars.state.getSector() != null && Vars.state.getSector().isBeingPlayed() && Vars.state.getSector().planet == state.planet ? Vars.state.getSector() : null;
+        Sector localSector = localPlayerSector();
+        Sector current = localSector != null && localSector.isBeingPlayed() && localSector.planet == state.planet ? localSector : null;
 
         if(current != null){
             planets.fill(current, hoverColor.write(Tmp.c1).mulA(state.uiAlpha), -0.001f);
@@ -608,6 +760,8 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         if(planet.removed) return false;
         if(mode == select) return planet == state.planet;
         if(mode == planetLaunch) return launchSector != null && (launchCandidates.contains(planet) || (planet == launchSector.planet && planet.allowSelfSectorLaunch));
+        //in space mode, the system itself and LAN server planets are selectable
+        if(spaceMode && mode == look && (planet == Planets.sun || SpacePlanets.isServerPlanet(planet))) return true;
         return (planet.alwaysUnlocked && planet.isLandable()) || planet.sectors.contains(Sector::hasBase) || debugSelect;
     }
 
@@ -729,43 +883,95 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         }),
         buttons,
 
+        //v15: the nickname/color editor that used to live here overlapped the planet list and
+        //the bottom buttons in portrait mode; it moved to Settings -> Game.
+
         // planet selection
         new Table(t -> {
             t.top().left();
-            ScrollPane pane = new ScrollPane(null, Styles.smallPane);
-            t.add(pane).colspan(2).row();
+            planetListPane = new ScrollPane(null, Styles.smallPane);
+            t.add(planetListPane).colspan(2).row();
             t.button("@campaign.difficulty", Icon.bookSmall, () -> {
                 Vars.ui.campaignRules.show(state.planet);
-            }).margin(12f).size(208f, 40f).padTop(12f).visible(() -> state.planet.allowCampaignRules && mode != planetLaunch).row();
+            }).margin(12f).width(Math.min(208f, Core.graphics.getWidth() / Scl.scl(1f) / 2f + 8f)).height(40f).padTop(12f).visible(() -> state.planet.allowCampaignRules && mode != planetLaunch).row();
+            t.button("@space.direct", Icon.add, this::showDirectConnect)
+                .margin(12f).width(Math.min(208f, Core.graphics.getWidth() / Scl.scl(1f) / 2f + 8f)).height(40f).padTop(6f).visible(() -> spaceMode && mode == look).row();
             t.add().height(64f); //padding for close button
-            Table starsTable = new Table(Styles.black);
-            pane.setWidget(starsTable);
-            pane.setScrollingDisabled(true, false);
+            planetListTable = new Table(Styles.black);
+            planetListPane.setWidget(planetListTable);
+            planetListPane.setScrollingDisabled(true, false);
 
-            int starCount = 0;
-            for(Planet star : content.planets()){
-                if(star.solarSystem != star || !content.planets().contains(p -> p.solarSystem == star && selectable(p))) continue;
-
-                starCount++;
-                if(starCount > 1) starsTable.add(star.localizedName).padLeft(10f).padBottom(10f).padTop(10f).left().width(190f).row();
-                Table planetTable = new Table();
-                planetTable.margin(4f); //less padding
-                starsTable.add(planetTable).left().row();
-                for(Planet planet : content.planets()){
-                    if(planet.solarSystem == star && selectable(planet)){
-                        Button planetButton = planetTable.button(planet.localizedName, Icon.icons.get(planet.icon + "Small", Icon.icons.get(planet.icon, Icon.commandRallySmall)), Styles.flatTogglet, () -> {
-                            viewPlanet(planet, false);
-                        }).width(200).height(40).update(bb -> bb.setChecked(state.planet == planet)).with(w -> w.marginLeft(10f)).get();
-                        planetButton.getChildren().get(1).setColor(planet.iconColor);
-                        planetButton.setColor(planet.iconColor);
-                        planetTable.background(Tex.pane).row();
-                    }
-                }
-            }
+            rebuildPlanetList();
         }).visible(() -> mode != select),
 
         new Table(c -> expandTable = c)).grow();
         rebuildExpand();
+    }
+
+    /** Manually connect to a server by address; it becomes a planet. */
+    void showDirectConnect(){
+        ui.showTextInput("@space.direct", "@hosts.add", "127.0.0.1", text -> {
+            String[] parts = text.split(":");
+            String ip = parts[0].trim();
+            int pport = parts.length > 1 ? Strings.parseInt(parts[1].trim(), Vars.port) : Vars.port;
+            SpacePlanets.addManual(ip, pport);
+        });
+    }
+
+    /** Rebuilds the planet list panel: campaign planets grouped by star + server planets.
+     * v12: button width adapts to narrow/portrait screens so the list never overflows. */
+    public void rebuildPlanetList(){
+        if(planetListTable == null) return;
+        planetListTable.clear();
+
+        //logical (UI-unit) screen width; on phones in portrait mode a fixed 200px button
+        //could collide with the right-side UI, so clamp it to half the screen
+        float listWidth = Math.min(200f, Math.max(120f, Core.graphics.getWidth() / Scl.scl(1f) / 2f));
+
+        int starCount = 0;
+        for(Planet star : content.planets()){
+            //server planets live in their own section below, never in the star groups
+            if(SpacePlanets.isServerPlanet(star)) continue;
+            if(star.solarSystem != star || !content.planets().contains(p -> p.solarSystem == star && selectable(p))) continue;
+
+            starCount++;
+            if(starCount > 1) planetListTable.add(star.localizedName).padLeft(10f).padBottom(10f).padTop(10f).left().width(listWidth - 10f).row();
+            Table planetTable = new Table();
+            planetTable.margin(4f); //less padding
+            planetListTable.add(planetTable).left().row();
+            for(Planet planet : content.planets()){
+                if(planet.solarSystem == star && selectable(planet) && !SpacePlanets.isServerPlanet(planet)){
+                    Button planetButton = planetTable.button(planet.localizedName, Icon.icons.get(planet.icon + "Small", Icon.icons.get(planet.icon, Icon.commandRallySmall)), Styles.flatTogglet, () -> {
+                        viewPlanet(planet, false);
+                    }).width(listWidth).height(40).update(bb -> bb.setChecked(state.planet == planet)).with(w -> w.marginLeft(10f)).get();
+                    planetButton.getChildren().get(1).setColor(planet.iconColor);
+                    planetButton.setColor(planet.iconColor);
+                    planetTable.background(Tex.pane).row();
+                }
+            }
+        }
+
+        //LAN servers as planets, in the same list (shown in both space and in-game look modes)
+        if(mode == look){
+            Seq<Planet> servers = SpacePlanets.all();
+            if(servers.size > 0){
+                planetListTable.add("@space.servers").color(Pal.accent).padLeft(10f).padBottom(10f).padTop(10f).left().width(listWidth - 10f).row();
+                Table serverTable = new Table();
+                serverTable.margin(4f);
+                planetListTable.add(serverTable).left().row();
+                for(Planet planet : servers){
+                    Button planetButton = serverTable.button(planet.localizedName, Icon.icons.get(planet.icon + "Small", Icon.icons.get(planet.icon, Icon.commandRallySmall)), Styles.flatTogglet, () -> {
+                        viewPlanet(planet, false);
+                        updateSelected();
+                    }).width(listWidth).height(40).update(bb -> bb.setChecked(state.planet == planet)).with(w -> w.marginLeft(10f)).get();
+                    planetButton.getChildren().get(1).setColor(planet.iconColor);
+                    planetButton.setColor(planet.iconColor);
+                    serverTable.background(Tex.pane).row();
+                }
+            }
+        }
+
+        planetListTable.pack();
     }
 
     void rebuildExpand(){
@@ -869,7 +1075,10 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         Planet hoverPlanet = null;
         float nearest = Float.POSITIVE_INFINITY;
 
-        for(Planet planet : content.planets()){
+        Seq<Planet> check = content.planets().copy();
+        check.addAll(SpacePlanets.all());
+
+        for(Planet planet : check){
             Ray r = planets.cam.getPickRay(mouseX, mouseY);
 
             // get planet we're hovering over
@@ -924,8 +1133,28 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
     }
 
     @Override
+    public void hide(){
+        super.hide();
+        spaceMode = false;
+    }
+
+    @Override
     public void act(float delta){
         super.act(delta);
+
+        //re-run LAN discovery periodically while the dialog is open, so newly found
+        //servers appear as planets without closing and reopening the menu.
+        //NOTE: no mode check here - selecting a sector switches the mode and previously
+        //stopped the refresh (servers only appeared after reopening the dialog).
+        if(isShown()){
+            discoverTimer -= delta;
+            if(discoverTimer <= 0f){
+                discoverTimer = 5f;
+                SpacePlanets.beginDiscovery();
+            }
+        }else{
+            discoverTimer = 0f;
+        }
 
         //update lerp
         if(state.otherCamPos != null){
@@ -1150,7 +1379,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         ui.showConfirm("@sector.abandon.confirm", () -> {
             if(listener != null) listener.run();
 
-            if(sector.isBeingPlayed()){
+            //multiworld: "being played" by a background instance does not mean the LOCAL
+            //player is there; killing local cores would destroy the wrong sector's world.
+            if(Vars.state.isGame() && Vars.state.getSector() == sector){
                 hide();
                 //after dialog is hidden
                 Time.runTask(7f, () -> {
@@ -1160,6 +1391,9 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                     }
                 });
             }else{
+                //shut down the background world (if any) and wipe its save so the next
+                //launch starts from scratch
+                MultiWorld.abandonSector(sector);
                 sector.info.items.clear();
                 sector.info.hasCore = false;
                 sector.info.production.clear();
@@ -1186,8 +1420,12 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         Table stable = sectorTop;
 
         if(sector == null){
-            stable.clear();
-            stable.visible = false;
+            if(SpacePlanets.isServerPlanet(state.planet)){
+                buildServerPanel(stable);
+            }else{
+                stable.clear();
+                stable.visible = false;
+            }
             return;
         }
         stable.visible = true;
@@ -1319,6 +1557,92 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
             }).padLeft(10f).fillX().row();
         }
 
+        //show which players are currently on this sector
+        if(net.active()){
+            Seq<String> names = new Seq<>();
+            String sn = PartySystem.sectorName(sector);
+            for(var e : PartySystem.playerSectors.entries()){
+                if(sn.equals(e.value)){
+                    Player pl = Groups.player.getByID(e.key);
+                    names.add(pl == null ? "[lightgray]?[]" : pl.name);
+                }
+            }
+            if(names.size > 0){
+                stable.table(t -> {
+                    t.add("@sectors.players").padRight(4);
+                    t.add(Strings.join(", ", names)).color(Color.lightGray);
+                }).padLeft(10f).fillX().row();
+            }
+        }
+
+        //show stored items of captured sectors: live values on the host, synced snapshot on clients
+        if(sector.hasBase() && !sector.isBeingPlayed()){
+            ObjectMap<Item, Integer> stored = new ObjectMap<>();
+            if(net.client()){
+                var snap = SectorSim.stockpiles.get(PartySystem.sectorName(sector));
+                if(snap != null){
+                    for(var e2 : snap.entries()){
+                        Item it = content.item(e2.key);
+                        if(it != null && e2.value > 0) stored.put(it, e2.value);
+                    }
+                }
+            }else{
+                for(ItemStack s : sector.info.items){
+                    if(s.amount > 0) stored.put(s.item, s.amount);
+                }
+            }
+            if(stored.size > 0){
+                stable.table(t -> {
+                    t.add("@sectors.stockpiles").padRight(4).top();
+                    t.pane(p -> {
+                        p.left();
+                        int i = 0;
+                        for(var e2 : stored.entries()){
+                            p.image(e2.key.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
+                            p.add(e2.value + "").color(Color.lightGray).padRight(6);
+                            if(++i % 6 == 0) p.row();
+                        }
+                    }).left().maxHeight(60f);
+                }).padLeft(10f).fillX().row();
+            }
+
+            //show what this sector ships and where, so clients can see logistics on the map
+            String destName = null;
+            IntMap<Float> expRates = null;
+            if(net.client()){
+                String dest = SectorSim.exportDest.get(PartySystem.sectorName(sector), "");
+                if(!dest.isEmpty()){
+                    Sector ds = PartySystem.sectorFromName(dest);
+                    destName = ds == null ? dest : ds.name();
+                    expRates = SectorSim.exportRates.get(PartySystem.sectorName(sector));
+                }
+            }else if(sector.info.destination != null && sector.info.destination != sector && sector.info.destination.hasBase()){
+                destName = sector.info.destination.name();
+                expRates = new IntMap<>();
+                for(var e2 : sector.info.export.entries()){
+                    if(e2.value.mean > 0f) expRates.put(e2.key.id, e2.value.mean);
+                }
+            }
+            if(destName != null && expRates != null && expRates.size > 0){
+                String fname = destName;
+                IntMap<Float> frates = expRates;
+                stable.table(t -> {
+                    t.add(Core.bundle.format("sectors.export", fname)).padRight(4).top();
+                    t.pane(p -> {
+                        p.left();
+                        int i = 0;
+                        for(var e2 : frates.entries()){
+                            Item it = content.item(e2.key);
+                            if(it == null) continue;
+                            p.image(it.uiIcon).scaling(Scaling.fit).size(iconSmall).padRight(2);
+                            p.add(e2.value + "/s").color(Color.lightGray).padRight(6);
+                            if(++i % 5 == 0) p.row();
+                        }
+                    }).left().maxHeight(60f);
+                }).padLeft(10f).fillX().row();
+            }
+        }
+
         stable.row();
 
         if(sector.hasBase()){
@@ -1335,16 +1659,23 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 }
             }
 
-            boolean noCandidate = hasNoCandidate(sector);
+            boolean noCandidate = hasNoCandidate(sector) && !canRequestSector(sector);
+            boolean clientLocked = isLocked(sector) && !canRequestSector(sector);
 
             stable.button(
                 mode == select ? "@sectors.select" :
-                sector.isBeingPlayed() ? "@sectors.resume" :
+                //multiworld: a background world instance is also "being played", but the button
+                //must only say "Resume" when THIS player is actually in the sector; otherwise
+                //every alive sector showed "Resume" and clicking it just closed the dialog.
+                //NOTE: the check uses the LOCAL player's instance, not the globally active
+                //state - background worlds are activated in turn every frame, so Vars.state
+                //frequently points at somebody else's sector
+                localPlayerSector() == sector ? "@sectors.resume" :
                 sector.hasBase() ? "@sectors.go" :
-                locked ? "@locked" :
+                clientLocked ? "@locked" :
                 noCandidate ? "@sectors.nolaunchcandidate" :
                 "@sectors.launch",
-                locked ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled(locked || noCandidate);
+                clientLocked ? Icon.lock : Icon.play, this::playSelected).growX().height(54f).minWidth(170f).padTop(4).disabled(clientLocked || noCandidate);
         }
 
         stable.pack();
@@ -1353,12 +1684,54 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
         stable.act(0f);
     }
 
+    /** Panel of a LAN server planet: name, address, players and a connect button. */
+    void buildServerPanel(Table stable){
+        float x = stable.getX(Align.center), y = stable.getY(Align.center);
+        stable.clear();
+        stable.visible = true;
+        stable.background(Styles.black6);
+
+        var host = SpacePlanets.hostOf(state.planet);
+
+        stable.add("[accent]" + state.planet.localizedName).padLeft(3).row();
+        stable.image().color(Pal.accent).fillX().height(3f).pad(3f).row();
+        if(host != null){
+            stable.add("[lightgray]" + host.address + ":" + host.port).left().row();
+            stable.add(Core.bundle.format("space.players", host.players)).left().row();
+        }
+        stable.button("@space.connect", Icon.play, () -> SpacePlanets.connect(state.planet)).growX().height(50f).pad(6f);
+
+        stable.pack();
+        stable.setPosition(x, y, Align.center);
+        stable.act(0f);
+    }
+
     boolean hasNoCandidate(Sector sector){
         return sector != sector.planet.getStartSector() && !sector.hasBase() && findLauncher(sector) == null;
     }
 
+    /** @return the sector the LOCAL player is actually playing, or null.
+     * Multiworld servers/background simulation activate every world in turn each frame,
+     * so the globally active {@code Vars.state} often belongs to ANOTHER player's sector
+     * (e.g. the world a remote client was just moved into). Anything that says "you are
+     * here" - button text, click handling, map highlight - must use this instead. */
+    Sector localPlayerSector(){
+        if(!Vars.state.isGame()) return null;
+        //plain client: their world is the only one they have
+        if(net.client() || MultiWorld.instances.isEmpty()) return Vars.state.getSector();
+        //server/desktop host: the world the local player's ENTITY lives in
+        var inst = MultiWorld.instanceOf(Vars.player);
+        return inst == null ? null : inst.sector;
+    }
+
     boolean isLocked(Sector sector){
         return sector.preset != null && sector.preset.locked() && !sector.hasBase() && sector.preset.techNode != null;
+    }
+
+    /** Clients may request any named sector (even an unexplored one); the server decides.
+     * Only purely procedural attack sectors without a base are rejected locally. */
+    boolean canRequestSector(Sector sector){
+        return net.client() && (sector.preset != null || sector.hasBase());
     }
 
     boolean canPlaySector(Sector sector){
@@ -1370,8 +1743,34 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         Sector sector = selected;
 
-        if(sector.isBeingPlayed()){
-            //already at this sector
+        if(net.client() && mode == look){
+            if(sector.isBeingPlayed()){
+                //already at this sector
+                hide();
+                return;
+            }
+
+            if(canRequestSector(sector)){
+                //ask the server to place this player (and their party) into this sector;
+                //the server redirects the client to a dedicated sector world if needed.
+                //no popup: switching happens instantly and silently
+                Call.requestSectorLaunch(sector.planet.name + ":" + sector.id);
+                hide();
+            }else{
+                //fading top label instead of a fullscreen OK-dialog
+                ui.showInfoFade("@party.clientlaunch");
+            }
+            return;
+        }
+
+        //multiworld: a sector simulated by a background world instance also reports
+        //isBeingPlayed() == true, but that does NOT mean the LOCAL player is there.
+        //Only skip the launch when this player is already in the sector; clicking a
+        //background sector must travel there (requestSectorLaunchServer below), not
+        //silently close the dialog (which made return travel impossible).
+        //Again: compare against the LOCAL player's sector, never the globally active one.
+        if(localPlayerSector() == sector){
+            //already playing this sector locally
             hide();
             return;
         }
@@ -1382,6 +1781,11 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
 
         boolean shouldHide = true;
 
+        //party masters announce the launch so followers get pulled into the same sector
+        if(net.active() && PartySystem.isMaster(player.id)){
+            Call.partyLaunch(sector.planet.name + ":" + sector.id);
+        }
+
         //save before launch.
         if(control.saves.getCurrent() != null && Vars.state.isGame() && mode != select){
             try{
@@ -1390,6 +1794,15 @@ public class PlanetDialog extends BaseDialog implements PlanetInterfaceRenderer{
                 e.printStackTrace();
                 ui.showException("[accent]" + Core.bundle.get("savefail"), e);
             }
+        }
+
+        //v5 multiworld: when the HOST launches to another sector while hosting, only the
+        //host travels - every other player keeps playing their own sector in-process.
+        if(net.server() && Vars.state.isCampaign() && mode != select){
+            //the desktop host cannot send client RPCs to itself, so call the server logic directly
+            PartySystem.requestSectorLaunchServer(Vars.player, sector.planet.name + ":" + sector.id);
+            hide();
+            return;
         }
 
         if(mode == look && !sector.hasBase()){

@@ -18,6 +18,7 @@ import mindustry.core.GameState.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
+import mindustry.game.MultiWorld;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
 import mindustry.gen.*;
@@ -50,6 +51,8 @@ public class NetClient implements ApplicationListener{
     //private Interval timer = new Interval(5);
     /** Whether the client is currently connecting. */
     private boolean connecting = false;
+    public IntSet removedPublic(){ return removed; }
+    public void connectingPublic(boolean v){ connecting = v; }
     /** If true, no message will be shown on disconnect. */
     private boolean quiet = false;
     /** Whether to suppress disconnect events completely.*/
@@ -361,9 +364,9 @@ public class NetClient implements ApplicationListener{
         //check if it's a command
         CommandResponse response = netServer.clientCommands.handleMessage(message, player);
         if(response.type == ResponseType.noCommand){ //no command to handle
-            message = netServer.admins.filterMessage(player, message);
+            final String fmsg = (message = netServer.admins.filterMessage(player, message));
             //suppress chat message if it's filtered out
-            if(message == null){
+            if(fmsg == null){
                 return;
             }
 
@@ -375,9 +378,9 @@ public class NetClient implements ApplicationListener{
             //server console logging
             Log.info("&fi@: @", "&lc" + player.plainName(), "&lw" + message);
 
-            //invoke event for all clients but also locally
+            //invoke event for all clients but also locally (global chat: all sectors share it)
             //this is required so other clients get the correct name even if they don't know who's sending it yet
-            Call.sendMessage(netServer.chatFormatter.format(player, message), message, player);
+            MultiWorld.withGlobalBroadcast(() -> Call.sendMessage(netServer.chatFormatter.format(player, fmsg), fmsg, player));
         }else{
 
             //a command was sent, now get the output

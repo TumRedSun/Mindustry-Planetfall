@@ -140,10 +140,9 @@ public class MenuFragment{
         container.defaults().size(size).pad(5).padTop(4f);
 
         MobileButton
-            play = new MobileButton(Icon.play, "@campaign", () -> checkPlay(ui.planet::show)),
+            play = new MobileButton(Icon.play, "@campaign", () -> checkPlay(ui.planet::showSpace)),
             custom = new MobileButton(Icon.rightOpenOut, "@customgame", () -> checkPlay(ui.custom::show)),
             maps = new MobileButton(Icon.download, "@loadgame", () -> checkPlay(ui.load::show)),
-            join = new MobileButton(Icon.add, "@joingame", () -> checkPlay(ui.join::show)),
             editor = new MobileButton(Icon.terrain, "@editor", () -> checkPlay(ui.maps::show)),
             tools = new MobileButton(Icon.settings, "@settings", ui.settings::show),
             mods = new MobileButton(Icon.book, "@mods", ui.mods::show),
@@ -155,7 +154,6 @@ public class MenuFragment{
         if(!Core.graphics.isPortrait()){
             container.marginTop(60f);
             container.add(play);
-            container.add(join);
             container.add(custom);
             container.add(maps);
             // add odd custom buttons
@@ -178,7 +176,6 @@ public class MenuFragment{
             container.add(maps);
             container.row();
             container.add(custom);
-            container.add(join);
             container.row();
             container.add(editor);
             container.add(tools);
@@ -209,8 +206,7 @@ public class MenuFragment{
             if(desktopButtons == null){
                 desktopButtons = Seq.with(
                     new MenuButton("@play", Icon.play,
-                        new MenuButton("@campaign", Icon.play, () -> checkPlay(ui.planet::show)),
-                        new MenuButton("@joingame", Icon.add, () -> checkPlay(ui.join::show)),
+                        new MenuButton("@campaign", Icon.play, () -> checkPlay(ui.planet::showSpace)),
                         new MenuButton("@customgame", Icon.terrain, () -> checkPlay(ui.custom::show)),
                         new MenuButton("@loadgame", Icon.download, () -> checkPlay(ui.load::show))
                     ),

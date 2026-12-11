@@ -365,6 +365,31 @@ public class SettingsMenuDialog extends BaseDialog{
     }
 
     void addSettings(){
+        //v15: player name + color editor, moved here from the space/planet menu where it
+        //overlapped other UI in portrait mode. "Reset settings" does not clear the name:
+        //it is a plain settings entry (Core.settings), not a checked preference.
+        game.pref(new SettingsTable.Setting(null){
+            @Override
+            public void add(SettingsTable table){
+                table.table(t -> {
+                    t.margin(3f, 33f, 3f, 33f);
+                    t.add("@name").style(Styles.outlineLabel).left().padRight(10f);
+                    t.field(settings.getString("name"), text -> {
+                        player.name(text);
+                        settings.put("name", text);
+                    }).grow().pad(4f).maxTextLength(maxNameLength);
+                    ImageButton button = t.button(Tex.whiteui, Styles.squarei, 40, () -> {
+                        new PaletteDialog().show(color -> {
+                            player.color().set(color);
+                            settings.put("color-0", color.rgba8888());
+                        });
+                    }).size(40f).get();
+                    button.update(() -> button.getStyle().imageUpColor = player.color());
+                }).width(Math.min(Core.graphics.getWidth() / 1.2f / Scl.scl(1f), 500f)).left().padTop(4f);
+                table.row();
+            }
+        });
+
         sound.checkPref("alwaysmusic", false);
         sound.sliderPref("musicvol", 100, 0, 100, 1, i -> i + "%");
         sound.sliderPref("sfxvol", 100, 0, 100, 1, i -> i + "%");

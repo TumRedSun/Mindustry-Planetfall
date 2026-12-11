@@ -795,6 +795,10 @@ public class EventType{
         }
     }
 
+    /** Called when the party system state changes and client UIs should refresh. */
+    public static class PartyUpdateEvent{
+    }
+
     public static class PlayerBanEvent{
         @Nullable
         public final Player player;

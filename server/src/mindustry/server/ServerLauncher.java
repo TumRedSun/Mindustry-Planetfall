@@ -40,7 +40,13 @@ public class ServerLauncher implements ApplicationListener{
 
     @Override
     public void init(){
-        Core.settings.setDataDirectory(Core.files.local("config"));
+        //child multiworld worlds run with their own data directory (-Dmindustry.data=...)
+        String dataDir = System.getProperty("mindustry.data", "");
+        if(!dataDir.isEmpty()){
+            Core.settings.setDataDirectory(Core.files.absolute(dataDir));
+        }else{
+            Core.settings.setDataDirectory(Core.files.local("config"));
+        }
         loadLocales = false;
         headless = true;
 

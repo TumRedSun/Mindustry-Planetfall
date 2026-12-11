@@ -132,7 +132,7 @@ public class NetServer implements ApplicationListener{
     /** Reused Seq<Player> for writing entity snapshots per team. */
     private Seq<Player> playersToSend = new Seq<>(false);
     private Seq<NetConnection> tempConnections = new Seq<>(false);
-    /** Used for entity snapshot timing. */
+    /** Snapshot timing for the vanilla single-world sync path (multiworld instances keep their own). */
     public long snapshotSyncTime;
 
     public NetServer(){
@@ -153,6 +153,7 @@ public class NetServer implements ApplicationListener{
             if(con.player != null){
                 onDisconnect(con.player, packet.reason);
             }
+            MultiWorld.removeConnection(con);
         });
 
         net.handleServer(ConnectPacket.class, (con, packet) -> {
@@ -314,6 +315,14 @@ public class NetServer implements ApplicationListener{
 
             con.player = player;
 
+            //multiworld: bind this connection to a sector world (may adopt/load one);
+            //vanilla custom games need no binding
+            MultiWorld.Instance inst = MultiWorld.assignInstance(con, player);
+            if(inst == null && !state.isGame()){
+                con.kick(KickReason.serverClose);
+                return;
+            }
+
             //playing in pvp mode automatically assigns players to teams
             player.team(assignTeam(player));
 
@@ -374,7 +383,9 @@ public class NetServer implements ApplicationListener{
             String message = admins.filterMessage(player, args[0]);
             if(message != null){
                 String raw = "[#" + player.team().color.toString() + "]<T> " + chatFormatter.format(player, message);
-                Groups.player.each(p -> p.team() == player.team(), o -> o.sendMessage(raw, player, message));
+                for(Player o : MultiWorld.allPlayers()){
+                    if(o.team() == player.team()) o.sendMessage(raw, player, message);
+                }
             }
         });
 
@@ -616,7 +627,10 @@ public class NetServer implements ApplicationListener{
         if(!player.con.hasDisconnected){
             if(player.con.hasConnected){
                 Events.fire(new PlayerLeave(player));
-                if(Config.showConnectMessages.bool()) Call.sendMessage("[accent]" + player.name + "[accent] has disconnected.");
+                if(Config.showConnectMessages.bool()){
+                    MultiWorld.withGlobalBroadcast(() -> Call.sendMessage("[accent]" + player.name + "[accent] has disconnected."));
+                }
+                //playerDisconnect is world-scoped: only this world's clients knew the entity
                 Call.playerDisconnect(player.id());
             }
 
@@ -1008,7 +1022,7 @@ public class NetServer implements ApplicationListener{
         player.con.hasConnected = true;
 
         if(Config.showConnectMessages.bool()){
-            Call.sendMessage("[accent]" + player.name + "[accent] has connected.");
+            MultiWorld.withGlobalBroadcast(() -> Call.sendMessage("[accent]" + player.name + "[accent] has connected."));
             String message = Strings.format("&lb@&fi&lk has connected. &fi&lk[&lb@&fi&lk]", player.plainName(), player.uuid());
             info(message);
         }
@@ -1053,6 +1067,11 @@ public class NetServer implements ApplicationListener{
             });
         }
 
+        if(net.server() && MultiWorld.enabled()){
+            MultiWorld.syncAllNet();
+            return;
+        }
+
         if(state.isGame() && net.server()){
             if(state.rules.pvp && state.rules.pvpAutoPause){
                 boolean waiting = isWaitingForPlayers(), paused = state.isPaused();
@@ -1076,8 +1095,14 @@ public class NetServer implements ApplicationListener{
     //TODO I don't like where this is, move somewhere else?
     /** Queues a building health update. This will be sent in a Call.buildHealthUpdate packet later. */
     public void buildHealthUpdate(Building build){
-        buildHealthChanged.add(build.pos());
+        MultiWorld.Instance inst = MultiWorld.activeInstance();
+        if(inst != null){
+            inst.healthChanged.add(build.pos());
+        }else{
+            buildHealthChanged.add(build.pos());
+        }
     }
+
 
     /** Should only be used on the headless backend. */
     public void openServer(){
@@ -1099,11 +1124,16 @@ public class NetServer implements ApplicationListener{
         }
     }
 
-    /** Sends a block snapshot to all players. */
-    public void writeBlockSnapshots() throws IOException{
+    /** Sends a block snapshot to the players of the given world. */
+    public void writeBlockSnapshots(MultiWorld.Instance inst) throws IOException{
         syncStream.reset();
 
         short sent = 0;
+        tempConnections.clear();
+        for(Player p : inst.players){
+            if(!p.isLocal() && p.con != null) tempConnections.add(p.con);
+        }
+
         for(var team : state.teams.present){
             for(var build : indexer.getFlagged(team.team, BlockFlag.synced)){
                 sent++;
@@ -1114,7 +1144,7 @@ public class NetServer implements ApplicationListener{
 
                 if(syncStream.size() > maxSnapshotSize){
                     dataStream.close();
-                    Call.blockSnapshot(sent, syncStream.toByteArray());
+                    for(NetConnection con : tempConnections){ Call.blockSnapshot(con, sent, syncStream.toByteArray()); }
                     sent = 0;
                     syncStream.reset();
                 }
@@ -1123,11 +1153,11 @@ public class NetServer implements ApplicationListener{
 
         if(sent > 0){
             dataStream.close();
-            Call.blockSnapshot(sent, syncStream.toByteArray());
+            for(NetConnection con : tempConnections){ Call.blockSnapshot(con, sent, syncStream.toByteArray()); }
         }
     }
 
-    public void writeStateSnapshot() throws IOException{
+    public void writeStateSnapshot(MultiWorld.Instance inst) throws IOException{
         byte tps = (byte)Math.min(Core.graphics.getFramesPerSecond(), 255);
         syncStream.reset();
         int activeTeams = (byte)state.teams.present.count(t -> t.cores.size > 0);
@@ -1145,15 +1175,20 @@ public class NetServer implements ApplicationListener{
 
         dataStream.close();
 
+        //filtered broadcast: goes only to the players of the active world
         Call.stateSnapshot(state.wavetime, state.wave, state.enemies, state.isPaused(), state.gameOver,
         universe.seconds(), tps, GlobalVars.rand.seed0, GlobalVars.rand.seed1, syncStream.toByteArray());
     }
 
     /** Does not check isSyncHidden. Call this if no entities are hidden. */
-    public void writeEntitySnapshotsAll() throws IOException{
+    public void writeEntitySnapshotsAll(MultiWorld.Instance inst) throws IOException{
         syncStream.reset();
 
         int sent = 0;
+        tempConnections.clear();
+        for(Player p : inst.players){
+            if(!p.isLocal() && p.con != null) tempConnections.add(p.con);
+        }
 
         for(Syncc entity : Groups.sync){
             writeEntity(entity, dataStream);
@@ -1162,7 +1197,7 @@ public class NetServer implements ApplicationListener{
 
             if(syncStream.size() > maxSnapshotSize){
                 dataStream.close();
-                Call.entitySnapshot((short)sent, syncStream.toByteArray());
+                sendEntitySnapshots(tempConnections, (short)sent, syncStream.toByteArray());
                 sent = 0;
                 syncStream.reset();
             }
@@ -1171,7 +1206,7 @@ public class NetServer implements ApplicationListener{
         if(sent > 0){
             dataStream.close();
 
-            Call.entitySnapshot((short)sent, syncStream.toByteArray());
+            sendEntitySnapshots(tempConnections, (short)sent, syncStream.toByteArray());
         }
     }
 
@@ -1307,36 +1342,53 @@ public class NetServer implements ApplicationListener{
         return str;
     }
 
+    /** Vanilla (single-world) sync: wraps the current world in a temporary instance. */
     void sync(){
+        MultiWorld.Instance tmp = new MultiWorld.Instance();
+        for(Player p : Groups.player) tmp.players.add(p);
+        tmp.healthChanged = buildHealthChanged;
+        tmp.blockSyncTime = blockSyncTime;
+        tmp.healthSyncTime = healthSyncTime;
+        tmp.planPreviewSyncTime = planPreviewSyncTime;
+        tmp.snapshotSyncTime = snapshotSyncTime;
+        syncInstance(tmp);
+        snapshotSyncTime = tmp.snapshotSyncTime;
+    }
+
+    /** Per-instance sync entry point (multiworld). */
+    public void syncInstance(MultiWorld.Instance inst){
         try{
             int interval = Config.snapshotInterval.num();
-            Groups.player.each(p -> !p.isLocal(), player -> {
-                if(player.con == null || !player.con.isConnected()){
+            for(Player player : inst.players.copy()){
+                if(!player.isLocal() && (player.con == null || !player.con.isConnected())){
                     onDisconnect(player, "disappeared");
                 }
-            });
+            }
 
-            if(Time.timeSinceMillis(snapshotSyncTime) >= interval){
-                snapshotSyncTime = Time.millis();
+            if(Time.timeSinceMillis(inst.snapshotSyncTime) >= interval){
+                inst.snapshotSyncTime = Time.millis();
 
-                writeStateSnapshot();
+                writeStateSnapshot(inst);
 
                 if(Vars.state.rules.fog){
                     //Serialize by teams
                     for(Team team : Team.all){ //Not Teams.active, because players can be on inactive teams
                         var tdata = team.data();
-                        playersToSend.selectFrom(tdata.players, p -> !p.isLocal() && p.con.hasConnected);
+                        playersToSend.clear();
+                        for(Player p : inst.players){
+                            if(tdata.players.contains(p, true) && !p.isLocal() && p.con.hasConnected) playersToSend.add(p);
+                        }
                         if(!playersToSend.isEmpty()){
                             writeEntitySnapshotsTeam(team, playersToSend);
                         }
                     }
                 }else{
-                    //Serialize once for all players
-                    writeEntitySnapshotsAll();
+                    //Serialize once for all players of this world
+                    writeEntitySnapshotsAll(inst);
                 }
 
                 //write custom player-specific entities (usually labels)
-                for(Player player : Groups.player){
+                for(Player player : inst.players){
                     if(player.con != null && player.con.hasConnected && player.con.localEntities.size > 0){
                         writeCustomEntitySnapshot(player, player.con.localEntities);
                     }
@@ -1344,14 +1396,14 @@ public class NetServer implements ApplicationListener{
             }
 
 
-            if(Groups.player.size() > 0 && Core.settings.getBool("blocksync") && blockSyncTime.poll()){
-                writeBlockSnapshots();
+            if(inst.players.size > 0 && Core.settings.getBool("blocksync") && inst.blockSyncTime.poll()){
+                writeBlockSnapshots(inst);
             }
 
-            if(Groups.player.size() > 0 && buildHealthChanged.size > 0 && healthSyncTime.poll()){
+            if(inst.players.size > 0 && inst.healthChanged.size > 0 && inst.healthSyncTime.poll()){
                 healthSeq.clear();
 
-                var iter = buildHealthChanged.iterator();
+                var iter = inst.healthChanged.iterator();
                 while(iter.hasNext){
                     int next = iter.next();
                     var build = world.build(next);
@@ -1373,11 +1425,11 @@ public class NetServer implements ApplicationListener{
                     Call.buildHealthUpdate(healthSeq);
                 }
 
-                buildHealthChanged.clear();
+                inst.healthChanged.clear();
             }
 
             //TODO: this system is a big bandwidth waster, it would be nicer to have a diff system instead
-            if(Groups.player.size() > 0 && planPreviewSyncTime.poll()){
+            if(inst.players.size > 0 && inst.planPreviewSyncTime.poll()){
 
                 if(!headless){ //update local player's plans so that clients see it
                     player.previewPlansCurrent.clear();
@@ -1385,7 +1437,7 @@ public class NetServer implements ApplicationListener{
                     player.previewPlansCurrent.truncate(maxPlayerPreviewPlans);
                 }
 
-                Groups.player.each(player -> {
+                for(Player player : inst.players){
                     int id = ++player.lastPreviewPlanGroupServer;
                     plansOut.clear();
 
@@ -1415,7 +1467,7 @@ public class NetServer implements ApplicationListener{
                             }
                         }
                     }
-                });
+                }
             }
         }catch(IOException e){
             Log.err(e);

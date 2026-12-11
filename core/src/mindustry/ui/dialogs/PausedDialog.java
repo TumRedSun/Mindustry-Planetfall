@@ -190,6 +190,22 @@ public class PausedDialog extends BaseDialog{
         boolean wasClient = net.client();
         if(net.client()) netClient.disconnectQuietly();
 
+        //multiworld host: quitting must save and tear down EVERY sector world first.
+        //A plain logic.reset() only clears the currently active world - updateAll() would
+        //re-activate the remaining instances on the next frame and pull the host straight
+        //back into the campaign (his unit killed, main menu unreachable).
+        if(!wasClient && net.server() && MultiWorld.hasInstances() && state.isCampaign()){
+            ui.loadAnd("@saving", () -> {
+                try{
+                    MultiWorld.shutdownAll();
+                }catch(Throwable e){
+                    Log.err(e);
+                }
+                logic.reset();
+            });
+            return;
+        }
+
         if(state.isEditor() && !wasClient){
             ui.editor.resumeEditing();
             return;

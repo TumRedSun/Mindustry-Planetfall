@@ -2,6 +2,7 @@ package mindustry.core;
 
 import arc.*;
 import arc.math.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
@@ -37,6 +38,18 @@ import static mindustry.Vars.*;
 public class Logic implements ApplicationListener{
 
     public Logic(){
+
+        PartySystem.init();
+        MultiWorld.init();
+        SpaceInfo.init();
+        SectorSim.init();
+
+        //send research item totals to joining clients so they can view real resources
+        Events.on(PlayerJoin.class, e -> {
+            if(net.server()){
+                syncResearchItemsToClients();
+            }
+        });
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off
@@ -99,35 +112,12 @@ public class Logic implements ApplicationListener{
             state.tick = 0f;
         });
 
-        Events.on(WorldLoadEvent.class, e -> {
+        Events.on(WorldLoadEvent.class, e -> onWorldLoadCampaign());
 
-            if(state.isCampaign()){
-                //enable building AI on campaign unless the preset disables it
-                state.rules.coreIncinerates = true;
-                state.rules.infiniteResources = false;
-                state.rules.allowEditRules = false;
-                state.rules.allowEditWorldProcessors = false;
-                state.rules.worldProcessorPlayerLink = false;
-
-                if(state.getPlanet().enemyInfiniteItems){
-                    state.rules.waveTeam.rules().infiniteResources = true;
-                    state.rules.waveTeam.rules().fillItems = true;
-                }
-                state.rules.waveTeam.rules().buildSpeedMultiplier *= state.getPlanet().enemyBuildSpeedMultiplier;
-
-                if(state.getPlanet().enemyFactoryActivationDelay > 0f && state.rules.waveTeam.rules().unitFactoryActivationDelay == 0f){
-                    state.rules.waveTeam.rules().unitFactoryActivationDelay = state.getPlanet().enemyFactoryActivationDelay;
-                }
-            }
-
-            //save settings
-            Core.settings.manualSave();
-        });
-
-        //sync research
+        //sync research globally (all worlds share research)
         Events.on(UnlockEvent.class, e -> {
             if(net.server()){
-                Call.researched(e.content);
+                MultiWorld.withGlobalBroadcast(() -> Call.researched(e.content));
             }
         });
 
@@ -250,6 +240,41 @@ public class Logic implements ApplicationListener{
 
     private boolean checkCampaignStats(){
         return state.isCampaign() && !net.client();
+    }
+
+    /** Campaign rules applied on every world load (also invoked by the multiworld loader). */
+    public static void onWorldLoadCampaign(){
+        if(state.isCampaign()){
+            //enable building AI on campaign unless the preset disables it
+            state.rules.coreIncinerates = true;
+            state.rules.infiniteResources = false;
+            state.rules.allowEditRules = false;
+            state.rules.allowEditWorldProcessors = false;
+            state.rules.worldProcessorPlayerLink = false;
+
+            if(state.getPlanet().enemyInfiniteItems){
+                state.rules.waveTeam.rules().infiniteResources = true;
+                state.rules.waveTeam.rules().fillItems = true;
+            }
+            state.rules.waveTeam.rules().buildSpeedMultiplier *= state.getPlanet().enemyBuildSpeedMultiplier;
+
+            if(state.getPlanet().enemyFactoryActivationDelay > 0f && state.rules.waveTeam.rules().unitFactoryActivationDelay == 0f){
+                state.rules.waveTeam.rules().unitFactoryActivationDelay = state.getPlanet().enemyFactoryActivationDelay;
+            }
+        }
+
+        //desktop host: opening a campaign world also opens it for LAN clients (v4 behavior)
+        if(!headless && !net.active() && !net.server()){
+            try{
+                netServer.openServer();
+                Log.info("[multiworld] hosting opened for campaign");
+            }catch(Throwable t){
+                Log.err("[multiworld] failed to open hosting", t);
+            }
+        }
+
+        //save settings
+        Core.settings.manualSave();
     }
 
     private void checkOverlappingPlans(Team team, Tile tile){
@@ -452,6 +477,166 @@ public class Logic implements ApplicationListener{
         }
     }
 
+    /**
+     * Client request to research (partially pay for) a tech node.
+     * The server validates objectives, deducts items from planet sector storage
+     * exactly like the host research dialog would, and broadcasts the result.
+     */
+    @Remote(targets = Loc.client)
+    public static void requestResearch(Player player, Content content){
+        if(!net.server() || !state.isCampaign()) return;
+        if(!(content instanceof UnlockableContent u) || u.techNode == null) return;
+        TechTree.TechNode node = u.techNode;
+
+        //objectives must be complete, and the node must still be locked
+        if(node.objectives.contains(i -> !i.complete())){
+            if(player != null) player.sendMessage(Core.bundle.get("research.rejected.objectives"));
+            return;
+        }
+        if(u.unlockedNowHost()) return;
+
+        //all parent nodes must already be researched
+        TechTree.TechNode parent = node.parent;
+        while(parent != null){
+            if(!parent.content.unlockedNowHost()){
+                if(player != null) player.sendMessage(Core.bundle.get("research.rejected.parents"));
+                return;
+            }
+            parent = parent.parent;
+        }
+
+        Planet planet = node.planet != null ? node.planet : Planets.serpulo;
+
+        researchInternal(player, u, node, planet);
+    }
+
+    /** Shared research logic: local payment first, then remote worlds via the relay. */
+    static void researchInternal(@Nullable Player player, UnlockableContent u, TechTree.TechNode node, Planet planet){
+
+        //gather all sectors with a base on this planet; they can be used to pay
+        Seq<Sector> sectors = planet.sectors.select(s -> s.hasBase() && !s.isFrozen());
+        Sector curSector = state.getSector();
+
+        boolean complete = true;
+        int[] finished = new int[node.requirements.length];
+
+        for(int i = 0; i < node.requirements.length; i++){
+            ItemStack req = node.requirements[i];
+            ItemStack done = node.finishedRequirements[i];
+            finished[i] = done.amount;
+
+            int remaining = req.amount - done.amount;
+            if(remaining <= 0) continue;
+
+            //total amount available across all paying sectors
+            int available = 0;
+            for(Sector s : sectors){
+                available += Math.max(s.items().get(req.item), 0);
+            }
+            int toPay = Math.min(remaining, available);
+
+            //distribute across sectors proportionally, current sector last, like ResearchDialog does
+            if(toPay > 0){
+                double percentage = (double)toPay / Math.max(available, 1);
+                int[] counter = {toPay};
+                for(Sector s : sectors){
+                    if(counter[0] == 0) break;
+                    if(s == curSector) continue;
+                    int avail = Math.max(s.items().get(req.item), 0);
+                    if(avail <= 0) continue;
+                    int toRemove = Math.min(counter[0], Math.min((int)Math.ceil(percentage * avail), avail));
+                    s.removeItem(req.item, toRemove);
+                    counter[0] -= toRemove;
+                }
+                if(counter[0] > 0 && curSector != null && sectors.contains(curSector)){
+                    int toRemove = Math.min(Math.max(curSector.items().get(req.item), 0), counter[0]);
+                    curSector.removeItem(req.item, toRemove);
+                    counter[0] -= toRemove;
+                }
+
+                done.amount += toPay;
+                finished[i] = done.amount;
+            }
+
+            if(done.amount < req.amount){
+                complete = false;
+            }
+        }
+
+        int remainingSum = 0;
+        for(int i = 0; i < node.requirements.length; i++){
+            remainingSum += Math.max(node.requirements[i].amount - node.finishedRequirements[i].amount, 0);
+        }
+
+        //persist partial progress
+        node.save();
+        if(net.server()){
+            MultiWorld.withGlobalBroadcast(() -> Call.researchProgress(u, finished));
+            syncResearchItemsToClients();
+        }
+
+        if(complete){
+            u.unlock();
+
+            //unlock parent nodes in multiplayer, like the research dialog does
+            TechTree.TechNode pnode = node.parent;
+            while(pnode != null){
+                pnode.content.unlock();
+                pnode = pnode.parent;
+            }
+        }
+    }
+
+    /** Synced partial research progress for client display. */
+    @Remote(targets = Loc.server)
+    public static void researchProgress(Content content, int[] finished){
+        if(!net.client() || !(content instanceof UnlockableContent u) || u.techNode == null || finished == null) return;
+        TechTree.TechNode node = u.techNode;
+        for(int i = 0; i < node.requirements.length && i < finished.length; i++){
+            node.finishedRequirements[i].amount = Math.min(finished[i], node.requirements[i].amount);
+        }
+        if(!headless && ui.research != null && ui.research.isShown()){
+            ui.research.rebuildItems();
+        }
+    }
+
+    /** Client-side cached item totals per planet name, sent by the server for research display. */
+    public static ObjectMap<String, int[]> researchTotals = new ObjectMap<>();
+    /** Accumulated time since the last research totals sync. */
+    float researchSyncTimer = 0f;
+
+    /** @return total items stored in all captured sectors of a planet. */
+    static int[] computePlanetTotals(Planet planet){
+        int[] out = new int[content.items().size];
+        for(Sector s : planet.sectors){
+            if(s.hasBase() && !s.isFrozen()){
+                s.items().each((item, amount) -> out[item.id] += Math.max(amount, 0));
+            }
+        }
+        return out;
+    }
+
+    /** Sends the research item totals of every campaign planet to all clients. */
+    public static void syncResearchItemsToClients(){
+        if(!net.server()) return;
+        MultiWorld.withGlobalBroadcast(() -> {
+            for(Planet p : content.planets()){
+                if(p.techTree == null) continue;
+                Call.syncResearchItems(p.name, computePlanetTotals(p));
+            }
+        });
+    }
+
+    /** Synced research item totals for one planet. */
+    @Remote(targets = Loc.server)
+    public static void syncResearchItems(String planetName, int[] amounts){
+        if(!net.client() || planetName == null || amounts == null) return;
+        researchTotals.put(planetName, amounts);
+        if(!headless && ui.research != null && ui.research.isShown()){
+            ui.research.rebuildItems();
+        }
+    }
+
     @Override
     public void dispose(){
         //save the settings before quitting
@@ -504,120 +689,158 @@ public class Logic implements ApplicationListener{
         PerfCounter.frame.end();
         PerfCounter.frame.begin();
 
+        //multiworld servers: simulate every loaded sector instance in turn
+        if(net.server() && !net.client() && MultiWorld.enabled()){
+            MultiWorld.updateAll();
+            //make sure control/renderer/UI see the local (host) player's world
+            MultiWorld.activateLocalPlayerWorld();
+            PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.latestValueNs());
+            return;
+        }
+
+        //advance the global clock and run scheduled tasks for the single active world
+        //note: Arc's defaultUpdate() already refreshed Time.delta this frame
+        Time.setInternalTime(Time.getInternalTime() + Time.delta);
+        MultiWorld.runSingleWorldTimers();
+
+        //periodically sync research item totals so clients always see current resources
+        if(net.server() && state.isCampaign()){
+            researchSyncTimer += Time.delta;
+            if(researchSyncTimer >= 60f * 5f){
+                researchSyncTimer = 0f;
+                syncResearchItemsToClients();
+            }
+        }
+
         PerfCounter.stateUpdate.begin();
 
         Events.fire(Trigger.update);
         universe.updateGlobal();
+        universe.updateCampaign();
 
         if(Core.settings.modified() && !state.isPlaying()){
             netServer.admins.forceSave();
             Core.settings.forceSave();
         }
 
-        boolean runStateCheck = !net.client() && !world.isInvalidMap() && !state.isEditor() && state.rules.canGameOver;
-
         if(state.isGame()){
-            if(!net.client()){
-                state.enemies = Groups.unit.count(u -> u.team() == state.rules.waveTeam && u.isEnemy());
-            }
-
-            if(!state.isPaused()){
-                Events.fire(Trigger.beforeGameUpdate);
-
-                float delta = Core.graphics.getDeltaTime();
-                state.tick += Float.isNaN(delta) || Float.isInfinite(delta) ? 0f : delta * 60f;
-                state.updateId ++;
-                state.teams.updateTeamStats();
-                MapPreviewLoader.checkPreviews();
-
-                if(state.rules.fog){
-                    fogControl.update();
-                }
-
-                if(state.isCampaign()){
-                    state.rules.sector.info.update();
-                }
-
-                if(state.isCampaign()){
-                    universe.update();
-                }
-                Time.update();
-
-                logicVars.update();
-
-                //weather is serverside
-                if(!net.client() && !state.isEditor()){
-                    updateWeather();
-
-                    for(TeamData data : state.teams.getActive()){
-                        var rules = data.team.rules();
-                        if(rules.fillItems && data.cores.size > 0){
-                            var core = data.cores.first();
-                            content.items().each(i -> {
-                                if(i.isOnPlanet(Vars.state.getPlanet()) && !i.isHidden()){
-                                    core.items.set(i, core.getMaximumAccepted(i));
-                                }
-                            });
-                        }
-                        //does not work on PvP so built-in attack maps can have it on by default without issues
-                        if(rules.buildAi && !state.rules.pvp){
-                            if(data.buildAi == null) data.buildAi = new BaseBuilderAI(data);
-                            data.buildAi.update();
-                        }
-
-                        if(rules.rtsAi){
-                            if(data.rtsAi == null) data.rtsAi = new RtsAI(data);
-                            data.rtsAi.update();
-                        }
-
-                        //spawn units for prebuild AI cores
-                        if(rules.prebuildAi && !state.isEditor()){
-                            for(var core : data.cores){
-                                var units = data.getUnits(((CoreBlock)core.block).unitType);
-                                if(units == null || !units.contains(u -> u.flag == core.pos())){
-                                    Unit unit = ((CoreBlock)core.block).unitType.spawn(core, data.team);
-                                    unit.flag = core.pos();
-                                    unit.add();
-                                    Units.notifyUnitSpawn(unit);
-                                    Fx.spawn.at(unit);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if(!state.isEditor()){
-                    state.rules.objectives.update();
-                }
-
-                if(state.rules.waves && state.rules.waveTimer && !state.gameOver){
-                    if(!isWaitingWave()){
-                        state.wavetime = Math.max(state.wavetime - Time.delta, 0);
-                    }
-                }
-
-                if(!net.client() && state.wavetime <= 0 && state.rules.waves){
-                    runWave();
-                }
-
-                //apply weather attributes
-                state.envAttrs.clear();
-                state.envAttrs.add(state.rules.attributes);
-                Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
-
-                updateEntities();
-
-                Events.fire(Trigger.afterGameUpdate);
-            }
-
-            if(runStateCheck){
-                checkGameState();
-            }
-        }else if(netServer.isWaitingForPlayers() && runStateCheck){
+            updateWorldState();
+        }else if(netServer.isWaitingForPlayers() && !world.isInvalidMap() && !state.isEditor() && state.rules.canGameOver){
             checkGameState();
         }
 
         PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.latestValueNs());
+    }
+
+    /** Simulates the ACTIVE world's state (multiworld: called once per loaded world per frame). */
+    public void updateWorldState(){
+        boolean runStateCheck = !net.client() && !world.isInvalidMap() && !state.isEditor() && state.rules.canGameOver;
+        if(!net.client()){
+            state.enemies = Groups.unit.count(u -> u.team() == state.rules.waveTeam && u.isEnemy());
+        }
+
+        if(!state.isPaused()){
+            Events.fire(Trigger.beforeGameUpdate);
+
+            float delta = Core.graphics.getDeltaTime();
+            state.tick += Float.isNaN(delta) || Float.isInfinite(delta) ? 0f : delta * 60f;
+            state.updateId ++;
+            state.teams.updateTeamStats();
+            MapPreviewLoader.checkPreviews();
+
+            if(state.rules.fog){
+                fogControl.update();
+            }
+
+            if(state.isCampaign()){
+                state.rules.sector.info.update();
+            }
+
+            if(state.isCampaign()){
+                universe.updateSectorLight();
+            }
+
+            logicVars.update();
+
+            //weather is serverside
+            if(!net.client() && !state.isEditor()){
+                updateWeather();
+
+                for(TeamData data : state.teams.getActive()){
+                    var rules = data.team.rules();
+                    if(rules.fillItems && data.cores.size > 0){
+                        var core = data.cores.first();
+                        content.items().each(i -> {
+                            if(i.isOnPlanet(Vars.state.getPlanet()) && !i.isHidden()){
+                                core.items.set(i, core.getMaximumAccepted(i));
+                            }
+                        });
+                    }
+                    //does not work on PvP so built-in attack maps can have it on by default without issues
+                    if(rules.buildAi && !state.rules.pvp){
+                        if(data.buildAi == null) data.buildAi = new BaseBuilderAI(data);
+                        data.buildAi.update();
+                    }
+
+                    if(rules.rtsAi){
+                        if(data.rtsAi == null) data.rtsAi = new RtsAI(data);
+                        data.rtsAi.update();
+                    }
+
+                    //spawn units for prebuild AI cores
+                    if(rules.prebuildAi && !state.isEditor()){
+                        for(var core : data.cores){
+                            var units = data.getUnits(((CoreBlock)core.block).unitType);
+                            if(units == null || !units.contains(u -> u.flag == core.pos())){
+                                Unit unit = ((CoreBlock)core.block).unitType.spawn(core, data.team);
+                                unit.flag = core.pos();
+                                unit.add();
+                                Units.notifyUnitSpawn(unit);
+                                Fx.spawn.at(unit);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if(!state.isEditor()){
+                state.rules.objectives.update();
+            }
+
+            if(state.rules.waves && state.rules.waveTimer && !state.gameOver){
+                if(!isWaitingWave()){
+                    state.wavetime = Math.max(state.wavetime - Time.delta, 0);
+                }
+            }
+
+            if(!net.client() && state.wavetime <= 0 && state.rules.waves){
+                runWave();
+            }
+
+            //apply weather attributes
+            state.envAttrs.clear();
+            state.envAttrs.add(state.rules.attributes);
+            Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+
+            updateEntities();
+
+            Events.fire(Trigger.afterGameUpdate);
+        }
+
+        if(runStateCheck){
+            checkGameState();
+        }
+    }
+
+    /** Periodic research item totals sync (multiworld servers call this from updateAll). */
+    public void updateResearchSync(){
+        if(net.server() && state.isCampaign()){
+            researchSyncTimer += Time.delta;
+            if(researchSyncTimer >= 60f * 5f){
+                researchSyncTimer = 0f;
+                syncResearchItemsToClients();
+            }
+        }
     }
 
     /** @return whether the wave timer is paused due to enemies */

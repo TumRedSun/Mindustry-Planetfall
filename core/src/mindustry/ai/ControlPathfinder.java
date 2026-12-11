@@ -398,7 +398,7 @@ public class ControlPathfinder implements Runnable{
     }
 
     /** Starts or restarts the pathfinding thread. */
-    private void start(){
+    public void start(){
         if(net.client() || thread != null) return;
 
         thread = new Thread(this, "Control Pathfinder");
@@ -408,7 +408,7 @@ public class ControlPathfinder implements Runnable{
     }
 
     /** Stops the pathfinding thread. */
-    private void stop(){
+    public void stop(){
         if(thread != null){
             thread.interrupt();
             thread = null;

@@ -8,8 +8,13 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.core.*;
+import mindustry.io.SaveFileReader;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
+
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import mindustry.io.SaveFileReader.*;
 import mindustry.io.*;
 import mindustry.world.meta.*;
@@ -38,30 +43,27 @@ public final class FogControl implements CustomChunk{
     private boolean loadedStatic = false;
     private int lastEntityUpdateIndex = 0;
 
+    /** The world this fog controller belongs to (multiworld); null = any world. */
+    public @Nullable World boundWorld;
+    static boolean chunkRegistered = false;
+
+    boolean isMine(){
+        return boundWorld == null || Vars.world == boundWorld;
+    }
+
     public FogControl(){
         Events.on(ResetEvent.class, e -> {
+            if(!isMine()) return;
             stop();
         });
 
         Events.on(WorldLoadEvent.class, e -> {
-            stop();
-
-            loadedStatic = false;
-            justLoaded = true;
-            ww = world.width();
-            wh = world.height();
-
-            //all old buildings have static light scheduled around them
-            if(state.rules.fog && state.rules.staticFog){
-                pushStaticBlocks(true);
-                //force draw all static stuff immediately
-                updateStatic();
-
-                loadedStatic = true;
-            }
+            if(!isMine()) return;
+            loadWorld();
         });
 
         Events.on(TileChangeEvent.class, event -> {
+            if(!isMine()) return;
             if(state.rules.fog && event.tile.build != null && event.tile.isCenter() && !event.tile.build.team.isOnlyAI() && event.tile.block().flags.contains(BlockFlag.hasFogRadius)){
                 var data = data(event.tile.team());
                 if(data != null){
@@ -79,6 +81,7 @@ public final class FogControl implements CustomChunk{
 
         //on tile removed, dynamic fog goes away
         Events.on(TilePreChangeEvent.class, e -> {
+            if(!isMine()) return;
             if(state.rules.fog && e.tile.build != null && !e.tile.build.team.isOnlyAI() && e.tile.block().flags.contains(BlockFlag.hasFogRadius)){
                 var data = data(e.tile.team());
                 if(data != null){
@@ -89,12 +92,46 @@ public final class FogControl implements CustomChunk{
 
         //unit dead -> fog updates
         Events.on(UnitDestroyEvent.class, e -> {
+            if(!isMine()) return;
             if(state.rules.fog && fog[e.unit.team.id] != null){
                 fog[e.unit.team.id].dynamicUpdated = true;
             }
         });
 
-        SaveVersion.addCustomChunk("static-fog-data", this);
+        //register the save chunk once, delegating to whichever fog controller is active
+        if(!chunkRegistered){
+            chunkRegistered = true;
+            SaveVersion.addCustomChunk("static-fog-data", new SaveFileReader.CustomChunk(){
+                @Override
+                public void write(DataOutput stream) throws IOException{
+                    Vars.fogControl.write(stream);
+                }
+
+                @Override
+                public void read(DataInput stream) throws IOException{
+                    Vars.fogControl.read(stream);
+                }
+            });
+        }
+    }
+
+    /** (Re)initializes fog state for the currently active world. */
+    public void loadWorld(){
+        stop();
+
+        loadedStatic = false;
+        justLoaded = true;
+        ww = world.width();
+        wh = world.height();
+
+        //all old buildings have static light scheduled around them
+        if(state.rules.fog && state.rules.staticFog){
+            pushStaticBlocks(true);
+            //force draw all static stuff immediately
+            updateStatic();
+
+            loadedStatic = true;
+        }
     }
 
     public @Nullable Bits getDiscovered(Team team){
@@ -130,7 +167,7 @@ public final class FogControl implements CustomChunk{
         return fog == null || fog[team.id] == null ? null : fog[team.id];
     }
 
-    void stop(){
+    public void stop(){
         lastEntityUpdateIndex = 0;
         fog = null;
         //I don't care whether the fog thread crashes here, it's about to die anyway
@@ -439,15 +476,17 @@ public final class FogControl implements CustomChunk{
     @Override
     public void write(DataOutput stream) throws IOException{
         int used = 0;
-        for(int i = 0; i < 256; i++){
-            if(fog[i] != null) used ++;
+        if(fog != null){
+            for(int i = 0; i < 256; i++){
+                if(fog[i] != null) used ++;
+            }
         }
 
         stream.writeByte(used);
         stream.writeShort(world.width());
         stream.writeShort(world.height());
 
-        for(int i = 0; i < 256; i++){
+        for(int i = 0; i < 256 && fog != null; i++){
             if(fog[i] != null){
                 stream.writeByte(i);
                 Bits data = fog[i].staticData;

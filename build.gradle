@@ -259,6 +259,9 @@ project(":desktop"){
 
     dependencies{
         implementation project(":core")
+        //embed the headless server classes into the desktop jar, so a client host can
+        //spawn dedicated child world processes for individual sectors (see WorldSpawn)
+        runtimeOnly project(":server")
         implementation arcModule("extensions:profiling")
         implementation arcModule("extensions:discord")
         implementation arcModule("natives:natives-filedialogs")

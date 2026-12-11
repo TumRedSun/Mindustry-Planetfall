@@ -502,6 +502,88 @@ public class ServerControl implements ApplicationListener{
             Core.app.exit();
         });
 
+        handler.register("sector", "<planet:id>", "Load a campaign sector as a world in this server (multiworld).", arg -> {
+            Sector s = PartySystem.sectorFromName(arg[0]);
+            if(s == null){
+                err("No sector '@'. Expected <planet>:<id>, e.g. serpulo:15.", arg[0]);
+                return;
+            }
+            info("Loading sector @ ...", arg[0]);
+            PartySystem.playWorldHeadless(s);
+        });
+
+        handler.register("sectors", "List loaded sector worlds and their players (multiworld).", arg -> {
+            if(MultiWorld.instances.isEmpty()){
+                info("No sector worlds loaded.");
+                return;
+            }
+            info("@ sector world(s):", MultiWorld.instances.size);
+            for(MultiWorld.Instance inst : MultiWorld.instances){
+                info("  @ - @ player(s): @", inst.name(), inst.players.size,
+                    inst.players.map(p -> p.plainName()).toString(", "));
+            }
+        });
+
+        handler.register("simdebug", "Print per-world simulation state (tick, wave, units, buildings).", arg -> {
+            info("global: server=@ client=@ enabled=@ active=@",
+                net.server(), net.client(), MultiWorld.enabled(),
+                MultiWorld.activeInstance() == null ? "none" : MultiWorld.activeInstance().name());
+            for(MultiWorld.Instance inst : MultiWorld.instances){
+                var st = inst.state;
+                int builds = 0, units = -1;
+                if(st.isGame()){
+                    for(mindustry.game.Teams.TeamData data : st.teams.present){
+                        if(data.cores.size > 0) builds += data.buildings.size;
+                    }
+                    units = mindustry.gen.Groups.unit.size();
+                }
+                info("  @: loaded=@ game=@ paused=@ tick=@ wave=@ waveTime=@ units=@ builds=@",
+                    inst.name(), inst.loaded, st.isGame(), st.isPaused(),
+                    (int)st.tick, st.wave, (int)st.wavetime,
+                    st.isGame() ? units : -1, builds);
+            }
+        });
+
+        handler.register("settingsdump", "Dump multiworld settings keys (debug).", arg -> {
+            info("settings obj=@ dir=@ loaded=@ modified=@",
+                System.identityHashCode(Core.settings), Core.settings.getDataDirectory(),
+                Core.settings.isModified(), "modified=" + Core.settings.isModified());
+            //values are read defensively: legacy putJson values are UBJSON bytes, not strings
+            Object last = Core.settings.get("sectorworlds-last", "<none>");
+            Object visited = Core.settings.get("sectorworlds-visited", "<none>");
+            info("last='@' visited='@'",
+                last instanceof String s ? s : String.valueOf(last),
+                visited instanceof String s ? s : "<binary " + visited.getClass().getSimpleName() + ">");
+        });
+
+        handler.register("research", "<content>", "Research a node server-side (multiworld smoke test).", arg -> {
+            UnlockableContent u = null;
+            for(ContentType type : ContentType.all){
+                Content c = content.getByName(type, arg[0]);
+                if(c instanceof UnlockableContent uc && uc.techNode != null){
+                    u = uc;
+                    break;
+                }
+            }
+            if(u == null){
+                err("No researchable content named '@'.", arg[0]);
+                return;
+            }
+            info("Researching @ ...", arg[0]);
+            Logic.requestResearch(null, u);
+        });
+
+        handler.register("sectorgive", "<item> <amount>", "Give items to the current sector core (multiworld testing).", arg -> {
+            Item item = content.getByName(ContentType.item, arg[0]);
+            int amount = Strings.parseInt(arg[1], 0);
+            if(item == null || amount <= 0 || !state.isGame() || state.rules.defaultTeam.core() == null){
+                err("Usage: sectorgive <item> <amount> (requires a played sector with a core)");
+                return;
+            }
+            state.rules.defaultTeam.items().add(item, amount);
+            info("Gave @ x@ to core (now @).", item, amount, state.rules.defaultTeam.items().get(item));
+        });
+
         handler.register("stop", "Stop hosting the server.", arg -> {
             net.closeServer();
             cancelPlayTask();
@@ -1437,16 +1519,27 @@ public class ServerControl implements ApplicationListener{
                     while(true){
                         Socket client = serverSocket.accept();
                         client.setTcpNoDelay(true);
-                        info("&lkReceived command socket connection: &fi@", serverSocket.getLocalSocketAddress());
-                        BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream()));
-                        socketOutput = new PrintWriter(client.getOutputStream(), true);
-                        String line;
-                        while(client.isConnected() && (line = in.readLine()) != null){
-                            String result = line;
-                            Core.app.post(() -> handleCommandString(result));
-                        }
-                        info("&lkLost command socket connection: &fi@", serverSocket.getLocalSocketAddress());
-                        socketOutput = null;
+                        info("&lkReceived command socket connection: &fi@", client.getRemoteSocketAddress());
+                        //thread per connection so a closed session can't block the accept loop
+                        Thread t = new Thread(() -> {
+                            try{
+                                BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream()));
+                                PrintWriter cout = new PrintWriter(client.getOutputStream(), true);
+                                String line;
+                                while(client.isConnected() && (line = in.readLine()) != null){
+                                    String result = line;
+                                    Core.app.post(() -> handleCommandString(result));
+                                }
+                            }catch(IOException ignored){
+                            }finally{
+                                info("&lkLost command socket connection: &fi@", client.getRemoteSocketAddress());
+                                try{
+                                    client.close();
+                                }catch(IOException ignored){}
+                            }
+                        }, "cmd-socket");
+                        t.setDaemon(true);
+                        t.start();
                     }
                 }catch(BindException b){
                     err("Command input socket already in use. Is another instance of the server running?");

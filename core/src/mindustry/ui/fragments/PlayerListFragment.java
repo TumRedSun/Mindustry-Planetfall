@@ -15,6 +15,7 @@ import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.net.*;
 import mindustry.net.Packets.*;
+import mindustry.type.Sector;
 import mindustry.ui.*;
 import mindustry.ui.dialogs.*;
 
@@ -48,7 +49,10 @@ public class PlayerListFragment{
             });
 
             cont.table(Tex.buttonTrans, pane -> {
-                pane.label(() -> Core.bundle.format(Groups.player.size() == 1 ? "players.single" : "players", Groups.player.size()));
+                pane.label(() -> {
+                    int total = net.client() ? MultiWorld.clientRoster.size : (net.server() ? Math.max(MultiWorld.totalPlayers(), Groups.player.size()) : Groups.player.size());
+                    return Core.bundle.format(total == 1 ? "players.single" : "players", total);
+                });
                 pane.row();
 
                 search = pane.field(null, text -> rebuild()).grow().pad(8).name("search").maxTextLength(maxNameLength).get();
@@ -250,11 +254,56 @@ public class PlayerListFragment{
             content.row();
         }
 
+        //multiworld: players in OTHER sector worlds, from the global roster
+        if(net.active() && MultiWorld.clientRoster.size > 0){
+            for(var e : MultiWorld.clientRoster.entries()){
+                int id = e.key;
+                String sector = e.value[0], rname = e.value[1], team = e.value[2], admin = e.value[3];
+
+                //players of the current world were already listed above
+                if(Groups.player.getByID(id) != null) continue;
+                if(sector.isEmpty()) continue;
+                if(search.getText().length() > 0 && !rname.toLowerCase().contains(search.getText().toLowerCase())) continue;
+
+                found = true;
+                Team t = Team.all[Math.min(Strings.parseInt(team, 0), Team.all.length - 1)];
+
+                Table button = new Table();
+                button.left();
+                button.margin(5).marginBottom(10);
+
+                Table iconTable = new Table();
+                iconTable.margin(8);
+                Image tint = new Image(Tex.whiteui);
+                tint.setColor(t.color);
+                iconTable.add(tint).grow();
+                iconTable.name = rname;
+
+                button.add(iconTable).size(h);
+                button.add("[gray]" + rname + "[]\n[lightgray]" + sectorDisplayName(sector) + "[]")
+                    .style(Styles.outlineLabel).growX().wrap(true).pad(10);
+                button.background(Tex.underline);
+                if(admin.equals("1")){
+                    button.image(Icon.admin).padRight(5).get().updateVisibility();
+                }
+
+                content.add(button).width(mobile ? 350f : 470f).height(h + 14);
+                content.row();
+            }
+        }
+
         if(!found){
             content.add(Core.bundle.format("players.notfound")).padBottom(6).width(350f).maxHeight(h + 14);
         }
 
         content.marginBottom(5);
+    }
+
+    /** @return a display name for a "planet:id" sector key. */
+    static String sectorDisplayName(String key){
+        Sector sec = PartySystem.sectorFromName(key);
+        if(sec == null) return key;
+        return sec.preset != null ? sec.preset.localizedName : sec.planet.localizedName + " #" + sec.id;
     }
 
     public void toggle(){

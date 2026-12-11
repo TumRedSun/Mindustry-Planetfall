@@ -7,6 +7,7 @@ import arc.net.Server.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.game.EventType.*;
+import mindustry.game.MultiWorld;
 import mindustry.gen.*;
 import mindustry.net.Packets.*;
 import mindustry.net.Streamable.*;
@@ -244,7 +245,16 @@ public class Net{
     /** Send an object to all connected clients, or to the server if this is a client.*/
     public void send(Object object, boolean reliable){
         if(server){
-            provider.sendAllServer(object, reliable);
+            //multiworld: gameplay broadcasts are scoped to the world that is currently active
+            if(MultiWorld.filtering()){
+                Seq<NetConnection> targets = new Seq<>(false);
+                for(NetConnection con : getConnections()){
+                    if(MultiWorld.accepts(con)) targets.add(con);
+                }
+                provider.sendAllServer(object, targets, reliable);
+            }else{
+                provider.sendAllServer(object, reliable);
+            }
         }else{
             provider.sendClient(object, reliable);
         }
@@ -257,7 +267,15 @@ public class Net{
 
     /** Send an object to everyone EXCEPT a certain client. Server-side only.*/
     public void sendExcept(NetConnection except, Object object, boolean reliable){
-        provider.sendExceptServer(except, object, reliable);
+        if(MultiWorld.filtering()){
+            Seq<NetConnection> targets = new Seq<>(false);
+            for(NetConnection con : getConnections()){
+                if(con != except && MultiWorld.accepts(con)) targets.add(con);
+            }
+            provider.sendAllServer(object, targets, reliable);
+        }else{
+            provider.sendExceptServer(except, object, reliable);
+        }
     }
 
     public @Nullable StreamBuilder getCurrentStream(){
@@ -340,6 +358,11 @@ public class Net{
     public void handleServerReceived(NetConnection connection, Packet object){
         if(!object.allow(true)){
             return;
+        }
+
+        //process every client packet under the sender's own sector world context
+        if(MultiWorld.instanceOf(connection) != null){
+            MultiWorld.activateForConnection(connection);
         }
 
         try{
