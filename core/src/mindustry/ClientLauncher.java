@@ -297,12 +297,20 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         //scene is added when the UI loads. Keep the keyboard device: it is seeded into the
         //multiplexer by Arc's Input constructor and is the only source of polled keyboard
         //state (keyDown/keyTap/axis) - clearing it entirely leaves the game unable to see
-        //any key presses after a reload (mouse still works, keyboard appears completely dead)
+        //any key presses after a reload (mouse still works, keyboard appears completely dead).
+        //NOTE: Seq.remove(Boolf) removes only the FIRST match, so all stale processors must
+        //be removed by index; anything left over (an old invisible Scene, for example) would
+        //keep receiving input events ahead of the new UI and swallow all mouse clicks
         Seq<InputProcessor> processors = Core.input.getInputProcessors();
-        processors.remove(p -> p != Core.input.getKeyboard());
-        if(processors.size == 0){
-            //defensive: restore the keyboard device at index 0 if it was somehow lost
-            processors.insert(0, Core.input.getKeyboard());
+        InputProcessor keyboard = Core.input.getKeyboard();
+        for(int i = processors.size - 1; i >= 0; i--){
+            if(processors.get(i) != keyboard){
+                processors.remove(i);
+            }
+        }
+        if(processors.isEmpty()){
+            //defensive: restore the keyboard device if it was somehow lost
+            processors.add(keyboard);
         }
 
         //remove old modules, they get recreated by the pipeline below
