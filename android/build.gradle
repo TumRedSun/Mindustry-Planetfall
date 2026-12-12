@@ -6,7 +6,10 @@ buildscript{
     }
 
     dependencies{
-        classpath 'com.android.tools.build:gradle:8.2.2'
+        //8.13+ is the minimum AGP line that officially supports Gradle 9.x,
+        //which this project's wrapper uses; 8.2.x is off the compatibility matrix.
+        //See the minSdkVersion note below for the default-method desugaring fix.
+        classpath 'com.android.tools.build:gradle:8.13.2'
     }
 }
 
@@ -60,7 +63,15 @@ android{
         def versionNameResult = "$versionNumber-$versionType-${getBuildVersion().replace(" ", "-")}"
 
         applicationId "io.anuke.mindustry"
-        minSdkVersion 21
+        //24 (not 21): with minSdk < 24 D8 strips bodies of Java 8 default
+        //interface methods and relies on rewriting every call site and adding
+        //synthetic bridges to implementers. In this build (Gradle 9 + AGP
+        //per-classpath dexing of composite-built Arc jars) that rewriting is
+        //silently incomplete, so the game crashed at startup with
+        //AbstractMethodError: arc.Application.addListener on Android devices.
+        //With minSdk 24 default methods are natively supported by ART and no
+        //desugaring happens at all. Verified by inspecting the built dex.
+        minSdkVersion 24
         targetSdkVersion 36
 
         versionName versionNameResult
